@@ -18,32 +18,98 @@ mod builtin;
 /// return a `Result<T, String>` or `Result<T, HostError>` when `T` implements
 /// `SafelispValue`.
 ///
-/// The function is replaced with a factory for a `Builtin`, so you call it and
-/// pass its result to `Library::with_builtin`. Use the `name` argument to
-/// override its Safelisp function name. To access shared state in a host
-/// function, mark a shared reference parameter (`&T`) with `#[capture]` and
-/// pass the owned value to the factory when constructing your library.
-/// Mark a `&HostCtx` or `&mut HostCtx` parameter with `#[context]` to receive
-/// the active host context on each call, for example to charge instructions.
-/// Only ordinary parameters appear in the script signature.
+/// # Register a typed builtin
 ///
-/// Argument decoding can pause and retry before the handler starts. To opt
-/// the handler itself into retries, use `#[builtin(module = "host", restartable)]`
-/// and return `Result<T, HostError>`. Propagate instruction exhaustion before
-/// mutating shared state, drawing randomness, or performing other effects.
-/// With the default attribute, a handler error is terminal. Result encoding
-/// errors are always terminal because the handler has already returned.
+/// The macro replaces the function with a factory for a `Builtin`. Call the
+/// factory and pass its result to `Library::with_builtin`. Here Rust's
+/// `i64` and `bool` give `math::even` the script signature `Int -> Bool`.
 ///
+/// ```rust
+/// use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
+///
+/// #[builtin(module = "math")]
+/// fn even(n: i64) -> Result<bool, String> {
+///   Ok(n % 2 == 0)
+/// }
+///
+/// let library = Library::default().with_builtin(even());
+/// let source = "fn main [] -> Bool\n  [math::even 42]";
+/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
+/// let mut execution = Interpreter::with_library(package, library).call_main()?;
+/// assert_eq!(execution.run_until_done()?, SLValue::Bool(true));
+/// # Ok::<(), String>(())
 /// ```
-/// use safelisp::{builtin, Library};
+///
+/// # Set a script name and capture a value
+///
+/// `name` sets the name that scripts call. Mark a shared reference with
+/// `#[capture]` and pass the owned value to the Rust factory. In this example
+/// every call to `host::add-offset` uses the offset chosen at registration.
+/// The script supplies only `n`.
+///
+/// ```rust
+/// use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
 ///
 /// #[builtin(module = "host", name = "add-offset")]
 /// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, String> {
-///   Ok(offset + n)
+///   n.checked_add(*offset).ok_or_else(|| "sum exceeds Int".to_owned())
 /// }
 ///
 /// let library = Library::default().with_builtin(add_offset(2));
+/// let source = "fn main [] -> Int\n  [host::add-offset 40]";
+/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
+/// let mut execution = Interpreter::with_library(package, library).call_main()?;
+/// assert_eq!(execution.run_until_done()?, SLValue::Int(42));
+/// # Ok::<(), String>(())
 /// ```
+///
+/// # Charge restartable work through the host context
+///
+/// Mark a `&HostCtx` or `&mut HostCtx` parameter with `#[context]` to
+/// receive the active execution context on each call. Like a capture, it is
+/// omitted from the script signature. Here the handler charges one unit per
+/// byte before scanning the text and updating the host's completed-scan count.
+///
+/// ```rust
+/// use std::{cell::Cell, rc::Rc};
+/// use safelisp::{
+///   builtin, compile_executable_from_source, HostCtx, HostError, Interpreter, Library,
+///   SLValue, Status,
+/// };
+///
+/// #[builtin(module = "text", restartable)]
+/// fn digits(
+///   #[context] ctx: &HostCtx<'_, '_>,
+///   #[capture] scans: &Rc<Cell<usize>>,
+///   text: String,
+/// ) -> Result<i64, HostError> {
+///   ctx.consume_instructions(text.len() as u64)?;
+///   let count = text.bytes().filter(u8::is_ascii_digit).count();
+///   scans.set(scans.get() + 1);
+///   Ok(count as i64)
+/// }
+///
+/// let scans = Rc::new(Cell::new(0));
+/// let library = Library::default().with_builtin(digits(Rc::clone(&scans)));
+/// let source = r#"fn main [] -> Int
+///   [text::digits "A1B2C3D4"]"#;
+/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
+/// let mut execution = Interpreter::with_library(package, library).call_main()?;
+/// assert_eq!(execution.run(16)?, Status::Paused);
+/// assert_eq!(execution.run(16)?, Status::Paused);
+/// assert_eq!(scans.get(), 0);
+/// assert_eq!(execution.run(64)?, Status::Done(SLValue::Int(4)));
+/// assert_eq!(scans.get(), 1);
+/// # Ok::<(), String>(())
+/// ```
+///
+/// Typed argument decoding can pause before any handler starts. With
+/// `restartable`, the handler itself can also propagate
+/// `HostError::OutOfInstructions` and run again with the original arguments.
+/// Complete all fallible budget checks before mutating shared state, drawing
+/// randomness, or performing other effects. A call to `run(n)` gives no
+/// guarantee of progress if the slice is too small for the work being retried.
+/// Ordinary handler errors and errors encoding a returned value are terminal.
 #[proc_macro_attribute]
 pub fn builtin(
   attr: proc_macro::TokenStream,
