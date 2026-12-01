@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use safelisp::{
-  builtin, compile_executable_from_source, HostCtx, Interpreter, Library, SLValue, SafelispType,
-  SafelispValue, Signature,
+  builtin, compile_executable_from_source, HostCtx, HostError, Interpreter, Library, SLValue,
+  SafelispType, SafelispValue, Signature,
 };
 
 #[derive(SafelispValue)]
@@ -17,7 +17,7 @@ fn add_points(
   points: Vec<Point>,
   #[capture] total: &Rc<Cell<i64>>,
   offset: i64,
-) -> Result<i64, String> {
+) -> Result<i64, HostError> {
   ctx.consume_instructions(points.len() as u64)?;
   if points.is_empty() {
     return Err("need at least one point".into());
@@ -27,7 +27,7 @@ fn add_points(
 }
 
 #[builtin(module = "host")]
-fn origin() -> Result<Point, String> {
+fn origin() -> Result<Point, HostError> {
   Ok(Point { x: 0 })
 }
 
@@ -93,7 +93,7 @@ struct Record {
 }
 
 #[builtin(module = "host")]
-fn echo(row: Row, #[capture] calls: &Rc<Cell<u32>>) -> Result<Row, String> {
+fn echo(row: Row, #[capture] calls: &Rc<Cell<u32>>) -> Result<Row, HostError> {
   calls.set(calls.get() + 1);
   Ok(row)
 }
@@ -151,7 +151,7 @@ fn nested_argument_and_return_conversions_charge_the_same_execution() {
 
 #[test]
 fn typed_handlers_opt_in_to_retry_before_effects() {
-  use safelisp::{HostError, Status};
+  use safelisp::Status;
 
   #[builtin(module = "host", restartable)]
   fn checked(

@@ -14,10 +14,10 @@ custom host builtins, then you can compile source to bytecode and execute the
 bytecode.
 
 ```rust
-use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
+use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, SLValue};
 
 #[builtin(module = "host")]
-fn square(n: i64) -> Result<i64, String> {
+fn square(n: i64) -> Result<i64, HostError> {
   n.checked_mul(n).ok_or_else(|| "square overflow".into())
 }
 
@@ -441,7 +441,7 @@ let library = Library::default()
         "clamp-min expected [Int, Int], got [{}, {}]",
         value.type_name(),
         minimum.type_name(),
-      )),
+      ).into()),
     },
   ));
 ```

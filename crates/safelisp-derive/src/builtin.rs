@@ -123,15 +123,10 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
   let handler = format_ident!("__safelisp_handler", span = Span::mixed_site());
   let factory = sig.ident.clone();
   sig.ident = handler.clone();
-  let invoke = if restartable {
-    quote! {
-      let outcome: Result<_, ::safelisp::HostError> = #handler(#(#call_args),*);
-      let result = outcome?;
-    }
+  let on_handler_error = if restartable {
+    quote!()
   } else {
-    quote! {
-      let result = #handler(#(#call_args),*).map_err(|e| ::safelisp::HostError::Runtime(e.into()))?;
-    }
+    quote!(.map_err(::safelisp::HostError::into_runtime))
   };
   Ok(quote! {
     #(#attrs)*
@@ -146,9 +141,10 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
             return Err(format!("{}::{} expects {} arguments", #module, #name, #arity).into());
           };
           #(#decode_args)*
-          #invoke
+          let outcome: ::core::result::Result<_, ::safelisp::HostError> = #handler(#(#call_args),*);
+          let result = outcome #on_handler_error ?;
           ::safelisp::SafelispValue::to_value(&result, #ctx)
-            .map_err(|e| ::safelisp::HostError::Runtime(e.into()))
+            .map_err(::safelisp::HostError::into_runtime)
         },
       )
     }
@@ -156,7 +152,7 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
 }
 
 fn result_type(output: &ReturnType) -> syn::Result<Type> {
-  let invalid = || syn::Error::new(output.span(), "expected Result<T, String>");
+  let invalid = || syn::Error::new(output.span(), "expected Result<T, HostError>");
   let ReturnType::Type(_, ty) = output else {
     return Err(invalid());
   };

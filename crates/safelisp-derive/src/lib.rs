@@ -15,8 +15,7 @@ mod builtin;
 /// The `#[builtin]` macro is a convenient way to define host functions.
 ///
 /// The wrapped function can accept arguments that implement `SafelispValue` and
-/// return a `Result<T, String>` or `Result<T, HostError>` when `T` implements
-/// `SafelispValue`.
+/// return a `Result<T, HostError>` when `T` implements `SafelispValue`.
 ///
 /// # Register a typed builtin
 ///
@@ -25,10 +24,10 @@ mod builtin;
 /// `i64` and `bool` give `math::even` the script signature `Int -> Bool`.
 ///
 /// ```rust
-/// use safelisp::{builtin, Library};
+/// use safelisp::{builtin, HostError, Library};
 ///
 /// #[builtin(module = "math")]
-/// fn even(n: i64) -> Result<bool, String> {
+/// fn even(n: i64) -> Result<bool, HostError> {
 ///   Ok(n % 2 == 0)
 /// }
 ///
@@ -43,11 +42,11 @@ mod builtin;
 /// The script supplies only `n`.
 ///
 /// ```rust
-/// use safelisp::{builtin, Library};
+/// use safelisp::{builtin, HostError, Library};
 ///
 /// #[builtin(module = "host", name = "add-offset")]
-/// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, String> {
-///   n.checked_add(*offset).ok_or_else(|| "sum exceeds Int".to_owned())
+/// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, HostError> {
+///   n.checked_add(*offset).ok_or_else(|| "sum exceeds Int".into())
 /// }
 ///
 /// let library = Library::default().with_builtin(add_offset(2));
