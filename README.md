@@ -14,27 +14,18 @@ custom host builtins, then you can compile source to bytecode and execute the
 bytecode.
 
 ```rust
-use safelisp::{
-  compile_executable_from_source, Builtin, Interpreter, Library, SLValue, Signature, Status, Value,
-  sig,
-};
+use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
+
+#[builtin(module = "host")]
+fn square(n: i64) -> Result<i64, String> {
+  n.checked_mul(n).ok_or_else(|| "square overflow".into())
+}
 
 let source = r#"
 fn main [] -> Int
   [host::square 12]
 "#;
-
-let library = Library::default().with_builtin(Builtin::unary(
-  "host",
-  "square",
-  sig(&[], vec![Signature::Int], None, Signature::Int),
-  |value| match value {
-    Value::Int(n) => Ok(Value::Int(n * n)),
-    // type-checking prevents this path from being taken
-    other => Err(format!("square expected Int, got {}", other.type_name())),
-  },
-));
-
+let library = Library::default().with_builtin(square());
 let package = compile_executable_from_source(source, ("main", "main"), &library)?;
 let interpreter = Interpreter::with_library(package, library);
 let mut execution = interpreter.call_main()?;

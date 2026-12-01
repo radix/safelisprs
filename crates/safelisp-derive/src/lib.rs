@@ -10,6 +10,26 @@ use syn::{
   parse_macro_input, Attribute, Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, Meta, Type,
 };
 
+mod builtin;
+
+/// Define a fixed-arity builtin using Rust types that implement `SafelispValue`.
+///
+/// The annotated function returns `Result<T, String>`. Its name becomes a
+/// factory for a `Builtin`; use `name = "..."` to override its script name.
+/// A shared reference marked `#[capture]` is supplied to the factory as an
+/// owned value, and borrowed by the handler each time the builtin is called.
+
+#[proc_macro_attribute]
+pub fn builtin(
+  attr: proc_macro::TokenStream,
+  item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+  let function = parse_macro_input!(item as syn::ItemFn);
+  builtin::expand(attr.into(), function)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
 /// Derive `SafelispValue` and `SafelispType` for a Rust struct or enum.
 ///
 /// The type must be non-generic and carry a `#[safelisp(module = "name")]`
