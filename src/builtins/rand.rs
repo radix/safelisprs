@@ -141,17 +141,6 @@ fn roll<'gc, 'call>(
   let a = ctx.args("rand::roll!", args);
   let rng = a.value(0)?;
   let sides = a.int(1)?;
-  roll_die(ctx, rng, sides).map(Value::Int)
-}
-
-/// Draw one die from a script's `rand::Rng`, advancing the same mutable
-/// stream as `rand::roll!`. A nonpositive side count returns an error without
-/// advancing the stream.
-pub fn roll_die<'gc>(
-  ctx: &mut HostCtx<'gc, '_>,
-  rng: Value<'gc>,
-  sides: i64,
-) -> Result<i64, String> {
   let cell = rng_state_cell(ctx, rng, "rand::roll!")?;
   if sides <= 0 {
     return Err(format!(
@@ -165,7 +154,7 @@ pub fn roll_die<'gc>(
     .unlock()
     .borrow_mut()
     .set(Value::Int(next));
-  Ok(roll)
+  Ok(Value::Int(roll))
 }
 
 fn rng_state_cell<'gc, 'call>(
