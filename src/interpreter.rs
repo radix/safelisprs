@@ -442,6 +442,8 @@ impl<T> std::ops::IndexMut<usize> for TrackedVec<T> {
 #[derive(Collect)]
 #[collect(no_drop)]
 struct ExecRoot<'gc> {
+  #[collect(require_static)]
+  instructions: InstructionCounter,
   stack: TrackedVec<Value<'gc>>,
   frames: TrackedVec<Frame<'gc>>,
   /// Per-execution memory tracker. Owns the running external-bytes count (Rust
@@ -453,6 +455,27 @@ struct ExecRoot<'gc> {
   /// `stack`/`frames`/`locals` capacity is charged to the same tracker.
   #[collect(require_static)]
   tracker: SharedTracker,
+}
+
+/// VM steps and host work share the allowance of the current run. Keep the
+/// remaining allowance separate so a saturated lifetime total still meters runs.
+#[derive(Default)]
+struct InstructionCounter {
+  executed: Cell<u64>,
+  remaining: Cell<Option<u64>>,
+}
+
+impl InstructionCounter {
+  fn consume(&self, n: u64) -> Result<(), String> {
+    if let Some(remaining) = self.remaining.get() {
+      let left = remaining
+        .checked_sub(n)
+        .ok_or("instruction limit exceeded")?;
+      self.remaining.set(Some(left));
+    }
+    self.executed.set(self.executed.get().saturating_add(n));
+    Ok(())
+  }
 }
 
 impl<'gc> ExecRoot<'gc> {
@@ -1081,7 +1104,6 @@ pub struct Execution {
   arena: Arena<Rootable![ExecRoot<'_>]>,
   package: Package,
   library: Library,
-  executed: u64,
   /// Per-execution memory tracker, shared with every `Accounted` box in this
   /// arena. `Execution` owns the canonical `Rc`; cloned into each `Accounted`
   /// at allocation (see `ExecRoot::alloc_heap`).
@@ -1093,6 +1115,7 @@ impl Execution {
     let tracker = Rc::new(MemoryTracker::new());
     let tracker_for_root = tracker.clone();
     let arena = Arena::new(move |_mc| ExecRoot {
+      instructions: InstructionCounter::default(),
       stack: TrackedVec::new(tracker_for_root.clone()),
       frames: TrackedVec::new(tracker_for_root.clone()),
       tracker: tracker_for_root.clone(),
@@ -1101,7 +1124,6 @@ impl Execution {
       arena,
       package,
       library,
-      executed: 0,
       tracker,
     }
   }
@@ -1111,9 +1133,11 @@ impl Execution {
     self.arena.mutate(|_, root| root.is_done())
   }
 
-  /// The cumulative number of bytecodes executed by this execution.
+  /// The cumulative number of VM steps and instruction units charged by host functions.
   pub fn executed(&self) -> u64 {
-    self.executed
+    self
+      .arena
+      .mutate(|_, root| root.instructions.executed.get())
   }
 
   /// The number of items currently on the value stack.
@@ -1179,17 +1203,18 @@ impl Execution {
     self.arena.finish_cycle();
   }
 
-  /// Run up to `n` bytecodes. Returns `Paused` if the budget exhausted before
-  /// completion, or `Done(v)` if the program completed. Errors propagate via
-  /// `Err`. The cumulative count of executed bytecodes is available on
-  /// [`Execution::executed`] after the call returns.
+  /// Run with an allowance of `n` instruction units, shared by VM steps and
+  /// metered host work. At a step boundary, exhausting the allowance returns
+  /// `Paused` and a later call can resume. A synchronous host operation that
+  /// cannot pay for its next unit of work returns an error. Discard the
+  /// execution on a runtime error: a partially executed handler cannot resume.
   pub fn run(&mut self, n: u64) -> Result<Status, String> {
-    let start = self.executed;
-    let mut executed = self.executed;
-    let outcome = self
-      .arena
-      .mutate_root(|mc, root| root.run(mc, &self.package, &self.library, start, n, &mut executed));
-    self.executed = executed;
+    let outcome = self.arena.mutate_root(|mc, root| {
+      root.instructions.remaining.set(Some(n));
+      let result = root.run(mc, &self.package, &self.library);
+      root.instructions.remaining.set(None);
+      result
+    });
     // Run a bit of incremental collection, paced by allocation debt.
     self.arena.collect_debt();
     outcome
@@ -1198,11 +1223,9 @@ impl Execution {
   /// Convenience: run to completion with no instruction limit. Returns the
   /// final value, or errors on a runtime error.
   pub fn run_until_done(&mut self) -> Result<SLValue, String> {
-    let mut executed = self.executed;
     let result = self
       .arena
-      .mutate_root(|mc, root| root.run_until_done(mc, &self.package, &self.library, &mut executed));
-    self.executed = executed;
+      .mutate_root(|mc, root| root.run_until_done(mc, &self.package, &self.library));
     self.arena.collect_debt();
     result
   }
@@ -1210,26 +1233,22 @@ impl Execution {
   /// Run for up to `duration`, stepping until the deadline is reached or
   /// execution completes. Returns `Paused` if the deadline expired before
   /// completion, or `Done(v)` if the program completed. Errors propagate via
-  /// `Err`. The cumulative count of executed bytecodes is available on
+  /// `Err`. The cumulative instruction count is available on
   /// [`Execution::executed`] after the call returns.
   pub fn run_for_duration(&mut self, duration: Duration) -> Result<Status, String> {
     let deadline = Instant::now() + duration;
-    let mut executed = self.executed;
-    let outcome = self.arena.mutate_root(|mc, root| {
-      root.run_for_duration(mc, &self.package, &self.library, deadline, &mut executed)
-    });
-    self.executed = executed;
+    let outcome = self
+      .arena
+      .mutate_root(|mc, root| root.run_for_duration(mc, &self.package, &self.library, deadline));
     self.arena.collect_debt();
     outcome
   }
 
-  /// Execute one bytecode instruction from the current top frame.
+  /// Execute one VM step, including synchronous host work, without an instruction limit.
   pub fn step(&mut self) -> Result<(), String> {
-    let mut executed = self.executed;
     let result = self
       .arena
-      .mutate_root(|mc, root| root.step(mc, &self.package, &self.library, &mut executed));
-    self.executed = executed;
+      .mutate_root(|mc, root| root.step(mc, &self.package, &self.library));
     self.arena.collect_debt();
     result
   }
@@ -1420,20 +1439,14 @@ impl<'gc> ExecRoot<'gc> {
     }
   }
 
-  /// Run up to `n` bytecodes starting from `start` executed count. Returns
-  /// `Paused` if the budget exhausted before completion, or `Done(v)` if the
-  /// program completed. Errors propagate via `Err`.
   fn run(
     &mut self,
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    start: u64,
-    n: u64,
-    executed: &mut u64,
   ) -> Result<Status, String> {
-    while !self.is_done() && *executed - start < n {
-      self.step(mc, package, library, executed)?;
+    while !self.is_done() && self.instructions.remaining.get() != Some(0) {
+      self.step(mc, package, library)?;
     }
     if self.is_done() {
       let top = self.pop()?;
@@ -1450,10 +1463,9 @@ impl<'gc> ExecRoot<'gc> {
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    executed: &mut u64,
   ) -> Result<SLValue, String> {
     while !self.is_done() {
-      self.step(mc, package, library, executed)?;
+      self.step(mc, package, library)?;
     }
     let top = self.pop()?;
     Ok(top.to_value())
@@ -1468,10 +1480,9 @@ impl<'gc> ExecRoot<'gc> {
     package: &Package,
     library: &Library,
     deadline: Instant,
-    executed: &mut u64,
   ) -> Result<Status, String> {
     while !self.is_done() && Instant::now() < deadline {
-      self.step(mc, package, library, executed)?;
+      self.step(mc, package, library)?;
     }
     if self.is_done() {
       let top = self.pop()?;
@@ -1487,9 +1498,8 @@ impl<'gc> ExecRoot<'gc> {
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    executed: &mut u64,
   ) -> Result<(), String> {
-    *executed = executed.saturating_add(1);
+    self.instructions.consume(1)?;
     // Pre-instruction check catches limits exceeded by *previous* allocations
     // (e.g. a `Push` that pushed us over). The post-instruction check below
     // catches the current instruction's allocations at the instruction that
@@ -2325,6 +2335,16 @@ pub struct HostCtx<'gc, 'call> {
 }
 
 impl<'gc, 'call> HostCtx<'gc, 'call> {
+  /// Charge work to this execution before performing it. A successful charge
+  /// counts toward [`Execution::executed`] and the active [`Execution::run`]
+  /// allowance. An unaffordable charge returns an error and consumes no units.
+  /// Propagate it before performing the work. A synchronous handler cannot
+  /// pause midway or retry work with side effects. Outside a bounded run,
+  /// charges still count, and duration deadlines are checked between VM steps.
+  pub fn consume_instructions(&self, n: u64) -> Result<(), String> {
+    self.root.instructions.consume(n)
+  }
+
   /// The GC `Mutation` context for allocating new `Gc` pointers.
   pub fn mc(&self) -> &'gc Mutation<'gc> {
     self.mc

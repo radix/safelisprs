@@ -35,9 +35,13 @@ assert_eq!(execution.run_until_done()?, SLValue::Int(144));
 
 ### Instruction Count Limits
 
-`Execution::run(n)` executes at most `n` bytecode instructions. If the program
-does not finish within that budget, it returns `Status::Paused`; the same
-execution can be resumed later with another call to `run`.
+`Execution::run(n)` allows `n` units shared by VM steps and metered host work.
+At a step boundary, an exhausted budget returns `Status::Paused`. Resume with
+another call to `run`. A host function can call `ctx.consume_instructions(n)?`
+before doing work. An unaffordable charge inside a synchronous call returns a
+runtime error. Discard that execution, since the handler may already have
+performed earlier work. Successful charges count toward `execution.executed()`
+in all modes. Time budgets are checked between VM steps.
 
 ```rust
 let source = r#"

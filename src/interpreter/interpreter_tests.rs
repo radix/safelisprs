@@ -894,7 +894,7 @@ fn run_pauses_and_resumes() {
   let mut exec = interp.call_main().unwrap();
   let status = exec.run(3).unwrap();
   assert_eq!(status, Status::Paused);
-  assert_eq!(exec.executed, 3);
+  assert_eq!(exec.executed(), 3);
   assert!(!exec.is_done());
   let status = exec.run(1_000).unwrap();
   assert_eq!(status, Status::Done(SLValue::Int(5)));
@@ -909,7 +909,7 @@ fn run_hits_limit_exactly() {
   let mut exec = interp.call_main().unwrap();
   let status = exec.run(4).unwrap();
   assert_eq!(status, Status::Done(SLValue::Int(3)));
-  assert_eq!(exec.executed, 4);
+  assert_eq!(exec.executed(), 4);
 }
 
 #[test]
@@ -922,7 +922,7 @@ fn run_limited_mid_program_pauses() {
   assert_eq!(status, Status::Paused);
   let status = exec.run(1_000).unwrap();
   assert_eq!(status, Status::Done(SLValue::Int(3)));
-  assert_eq!(exec.executed, 4);
+  assert_eq!(exec.executed(), 4);
 }
 
 #[test]
@@ -943,12 +943,12 @@ fn executed_count_is_cumulative() {
   let interp = Interpreter::new(pkg);
   let mut exec = interp.call_main().unwrap();
   exec.run(2).unwrap();
-  assert_eq!(exec.executed, 2);
+  assert_eq!(exec.executed(), 2);
   exec.run(2).unwrap();
-  assert_eq!(exec.executed, 4);
+  assert_eq!(exec.executed(), 4);
   let s3 = exec.run(1_000).unwrap();
   assert!(matches!(s3, Status::Done(_)));
-  assert_eq!(exec.executed, 14);
+  assert_eq!(exec.executed(), 14);
 }
 
 #[test]
@@ -967,8 +967,8 @@ fn two_executions_run_in_parallel() {
   // Run a couple of bytecodes on each, alternating, before either is done.
   assert_eq!(exec_a.run(1).unwrap(), Status::Paused);
   assert_eq!(exec_b.run(1).unwrap(), Status::Paused);
-  assert_eq!(exec_a.executed, 1);
-  assert_eq!(exec_b.executed, 1);
+  assert_eq!(exec_a.executed(), 1);
+  assert_eq!(exec_b.executed(), 1);
 
   // Run both to completion in the same interleaved fashion.
   assert_eq!(exec_a.run(1_000).unwrap(), Status::Done(SLValue::Int(3)));
@@ -999,7 +999,7 @@ fn run_for_duration_pauses_on_infinite_recursion() {
   assert_eq!(status, Status::Paused);
   assert!(!exec.is_done());
   // It should have made progress.
-  assert!(exec.executed > 0);
+  assert!(exec.executed() > 0);
 }
 
 #[test]
@@ -2518,4 +2518,51 @@ fn bind_rejects_let_rebinding_an_existing_name() {
 /// succeeds).
 fn compile_err(source: &str) -> String {
   compile_executable_from_source(source, ("main", "main"), &Library::default()).unwrap_err()
+}
+
+#[test]
+fn vm_and_host_share_each_runs_allowance() {
+  let calls = Rc::new(Cell::new(0));
+  let completed = calls.clone();
+  let lib = Library::default().with_builtin(Builtin::contextual_value(
+    "host",
+    "work",
+    Some(0),
+    sig(&[], vec![], None, Signature::Int),
+    move |ctx, _| {
+      ctx.consume_instructions(0)?;
+      ctx.consume_instructions(2)?;
+      ctx.consume_instructions(3)?;
+      completed.set(completed.get() + 1);
+      Ok(Value::Int(42))
+    },
+  ));
+  let pkg =
+    compile_executable_from_source("[fn main [] ->Int [host::work]]", ("main", "main"), &lib)
+      .unwrap();
+  let interpreter = Interpreter::with_library(pkg, lib);
+  let mut short = interpreter.call_main().unwrap();
+  assert_eq!(short.run(0).unwrap(), Status::Paused);
+  assert_eq!(short.run(5).unwrap_err(), "instruction limit exceeded");
+  assert_eq!(short.executed(), 3); // call and first charge succeeded
+  assert_eq!(calls.get(), 0);
+
+  let mut exact = interpreter.call_main().unwrap();
+  assert_eq!(exact.run(6).unwrap(), Status::Paused);
+  assert_eq!(exact.executed(), 6);
+  assert_eq!(exact.run(1).unwrap(), Status::Done(SLValue::Int(42)));
+  assert_eq!(calls.get(), 1);
+
+  let mut stepped = interpreter.call_main().unwrap();
+  stepped.step().unwrap();
+  assert_eq!(stepped.executed(), 6);
+  assert_eq!(stepped.run_until_done().unwrap(), SLValue::Int(42));
+  assert_eq!(stepped.executed(), exact.executed());
+
+  let mut timed = interpreter.call_main().unwrap();
+  assert_eq!(
+    timed.run_for_duration(Duration::from_secs(1)).unwrap(),
+    Status::Done(SLValue::Int(42))
+  );
+  assert_eq!(timed.executed(), exact.executed());
 }
