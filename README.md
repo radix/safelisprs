@@ -36,12 +36,23 @@ assert_eq!(execution.run_until_done()?, SLValue::Int(144));
 ### Instruction Count Limits
 
 `Execution::run(n)` allows `n` units shared by VM steps and metered host work.
-At a step boundary, an exhausted budget returns `Status::Paused`. Resume with
-another call to `run`. A host function can call `ctx.consume_instructions(n)?`
-before doing work. An unaffordable charge inside a synchronous call returns a
-runtime error. Discard that execution, since the handler may already have
-performed earlier work. Successful charges count toward `execution.executed()`
-in all modes. Time budgets are checked between VM steps.
+A bounded run returns `Status::Paused` at a step boundary or when restartable
+host work cannot pay its next charge. Resume the same execution with another
+call to `run`. **A call to `run(n)` does not guarantee forward progress.** A
+builtin that needs several instruction units in one invocation can pause on
+every attempt if the slice is too small. Supply a larger slice to complete it.
+Successful charges from every attempt count toward `execution.executed()`;
+an unaffordable charge consumes no units. Time limits are checked between VM steps.
+
+Host authors can register a `Builtin::restartable_value` or use
+`Builtin::resumable_with_retries` for a function with separate start and poll
+callbacks. Call `ctx.consume_instructions(n)?` before performing work. Returning
+`HostError::OutOfInstructions` allows the VM to repeat the current invocation
+with the original arguments, or the current poll with its pending callback
+result. Before any possible retry, leave shared values, host state and the VM
+stack untouched. Schedule guest callbacks only after completing those checks.
+Ordinary string errors (including a stringified budget error) are terminal.
+Discard an execution that returns a runtime error.
 
 ```rust
 let source = r#"
@@ -552,7 +563,7 @@ let back: Dice = Dice::from_value_with_depth(ctx, value, 16)?;
 ## Features
 
 Security:
-- Instruction limit: VM steps and metered host work share the run allowance. Execution can resume after a pause at a step boundary.
+- Instruction limit: VM steps and metered host work share the run allowance. Execution can resume after a pause at a step boundary or within restartable host work.
 - time limit: Run until a duration is met.
 - memory limit: Limit bytes of memory usage. This is tracked internally, not using OS metrics.
 

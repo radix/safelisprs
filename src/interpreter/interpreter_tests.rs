@@ -2613,7 +2613,7 @@ fn resumable_builtin_charges_the_allowance_of_each_poll() {
     "poll",
     Some(0),
     sig(&[], vec![], None, Signature::Int),
-    |ctx, _| ctx.consume_instructions(2),
+    |ctx, _| Ok(ctx.consume_instructions(2)?),
     |ctx, _| {
       ctx.consume_instructions(3)?;
       Ok(HostPoll::Ready(Value::Int(7)))
@@ -2633,4 +2633,146 @@ fn resumable_builtin_charges_the_allowance_of_each_poll() {
   assert_eq!(short.run(3).unwrap(), Status::Paused);
   assert_eq!(short.run(3).unwrap_err(), "instruction limit exceeded");
   assert_eq!(short.executed(), 4);
+}
+
+#[test]
+fn restartable_call_retries_original_arguments_and_counts_each_attempt() {
+  let done = Rc::new(Cell::new(0));
+  let effects = done.clone();
+  let lib = Library::default().with_builtin(Builtin::restartable_value(
+    "host",
+    "difference",
+    Some(2),
+    sig(&[], vec![Signature::Int; 2], None, Signature::Int),
+    move |ctx, args| {
+      ctx.consume_instructions(1)?;
+      ctx.consume_instructions(3)?;
+      effects.set(effects.get() + 1);
+      Ok(Value::Int(args[0].as_int()? - args[1].as_int()?))
+    },
+  ));
+  let pkg = compile_executable_from_source(
+    "[fn main [] ->Int [host::difference 11 4]]",
+    ("main", "main"),
+    &lib,
+  )
+  .unwrap();
+  let mut exec = Interpreter::with_library(pkg, lib).call_main().unwrap();
+  assert_eq!(exec.run(5).unwrap(), Status::Paused);
+  assert_eq!(exec.executed(), 4); // two pushes, call, and successful charge
+  assert_eq!(exec.run(3).unwrap(), Status::Paused);
+  assert_eq!(exec.executed(), 6); // retry and successful charge
+  assert_eq!(done.get(), 0);
+  assert_eq!(exec.run(6).unwrap(), Status::Done(SLValue::Int(7)));
+  assert_eq!(done.get(), 1);
+  assert_eq!(exec.executed(), 12);
+}
+
+#[test]
+fn restartable_poll_preserves_the_callback_result_without_repeating_the_callback() {
+  let starts = Rc::new(Cell::new(0));
+  let callbacks = Rc::new(Cell::new(0));
+  let started = starts.clone();
+  let called = callbacks.clone();
+  let lib = Library::default()
+    .with_builtin(Builtin::restartable_value(
+      "host",
+      "answer",
+      Some(0),
+      sig(&[], vec![], None, Signature::String),
+      move |ctx, _| {
+        ctx.consume_instructions(4)?;
+        called.set(called.get() + 1);
+        Ok(ctx.alloc_heap(SLVal::String("answer".into())))
+      },
+    ))
+    .with_builtin(Builtin::resumable_with_retries(
+      "host",
+      "apply",
+      Some(1),
+      sig(
+        &[],
+        vec![Signature::function(vec![], Signature::String)],
+        None,
+        Signature::String,
+      ),
+      move |ctx, args| {
+        ctx.consume_instructions(2)?;
+        started.set(started.get() + 1);
+        ctx.push(args[0]);
+        Ok(())
+      },
+      |ctx, result| {
+        if let Some(value) = result {
+          ctx.consume_instructions(4)?;
+          return Ok(HostPoll::Ready(value));
+        }
+        let callback = ctx.pop()?;
+        ctx.call(callback, &[])?;
+        Ok(HostPoll::Pending)
+      },
+    ));
+  let pkg = compile_executable_from_source(
+    "[fn main [] ->String [host::apply host::answer]]",
+    ("main", "main"),
+    &lib,
+  )
+  .unwrap();
+  let mut exec = Interpreter::with_library(pkg, lib).call_main().unwrap();
+  assert_eq!(exec.run(2).unwrap(), Status::Paused);
+  assert_eq!(starts.get(), 0);
+  assert_eq!(exec.run(3).unwrap(), Status::Paused);
+  assert_eq!(starts.get(), 1);
+  assert_eq!(exec.run(2).unwrap(), Status::Paused);
+  assert_eq!(callbacks.get(), 0);
+  assert_eq!(exec.run(5).unwrap(), Status::Paused);
+  assert_eq!(callbacks.get(), 1);
+  assert_eq!(exec.run(2).unwrap(), Status::Paused);
+  exec.collect_all();
+  assert_eq!(
+    exec.run(6).unwrap(),
+    Status::Done(SLValue::String("answer".into()))
+  );
+  assert_eq!((starts.get(), callbacks.get()), (1, 1));
+}
+
+#[test]
+fn a_runtime_error_or_a_modified_stack_cannot_request_a_retry() {
+  for (name, builtin) in [
+    (
+      "message",
+      Builtin::restartable_value(
+        "host",
+        "message",
+        Some(0),
+        sig(&[], vec![], None, Signature::Int),
+        |_, _| Err(HostError::Runtime("instruction limit exceeded".into())),
+      ),
+    ),
+    (
+      "changed",
+      Builtin::restartable_value(
+        "host",
+        "changed",
+        Some(0),
+        sig(&[], vec![], None, Signature::Int),
+        |ctx, _| {
+          ctx.push(Value::Int(1));
+          ctx.consume_instructions(5)?;
+          Ok(Value::Int(42))
+        },
+      ),
+    ),
+  ] {
+    let lib = Library::default().with_builtin(builtin);
+    let source = format!("[fn main [] ->Int [host::{name}]]");
+    let pkg = compile_executable_from_source(&source, ("main", "main"), &lib).unwrap();
+    let mut exec = Interpreter::with_library(pkg, lib).call_main().unwrap();
+    let err = exec.run(1).unwrap_err();
+    if name == "message" {
+      assert_eq!(err, "instruction limit exceeded");
+    } else {
+      assert!(err.contains("cannot retry"), "{err}");
+    }
+  }
 }
