@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -1550,12 +1550,7 @@ impl<'gc> ExecRoot<'gc> {
         }
       };
       let poll = {
-        let mut ctx = HostCtx {
-          root: self,
-          mc,
-          package,
-          library,
-        };
+        let mut ctx = HostCtx::new(self, mc, package, library);
         builtin.resume(&mut ctx, pending_result)?
       };
       if let HostPoll::Ready(value) = poll {
@@ -2065,12 +2060,7 @@ impl<'gc> ExecRoot<'gc> {
           args.push(self.pop()?);
         }
         args.reverse();
-        let mut ctx = HostCtx {
-          root: self,
-          mc,
-          package,
-          library,
-        };
+        let mut ctx = HostCtx::new(self, mc, package, library);
         builtin.call(&mut ctx, (mod_index, func_index), &args)?;
       }
     }
@@ -2328,6 +2318,8 @@ impl<'a, 'gc> Args<'a, 'gc> {
 /// allocation. The memory limit cannot account for allocations a host
 /// function deliberately hides from this context.
 pub struct HostCtx<'gc, 'call> {
+  decoded_memory: RefCell<MemoryReservation>,
+  encoding_depth_left: usize,
   root: &'call mut ExecRoot<'gc>,
   mc: &'gc Mutation<'gc>,
   package: &'call Package,
@@ -2335,6 +2327,53 @@ pub struct HostCtx<'gc, 'call> {
 }
 
 impl<'gc, 'call> HostCtx<'gc, 'call> {
+  fn new(
+    root: &'call mut ExecRoot<'gc>,
+    mc: &'gc Mutation<'gc>,
+    package: &'call Package,
+    library: &'call Library,
+  ) -> Self {
+    let decoded_memory = RefCell::new(MemoryReservation {
+      tracker: root.tracker.clone(),
+      bytes: 0,
+    });
+    Self {
+      root,
+      mc,
+      package,
+      library,
+      decoded_memory,
+      encoding_depth_left: <() as crate::SafelispValue>::DEFAULT_FROM_VALUE_DEPTH,
+    }
+  }
+
+  /// Charge an aggregate and bound nested calls to `SafelispValue::to_value`.
+  /// Used by the derive macro and list encoder across crate boundaries.
+  #[doc(hidden)]
+  pub fn encode_aggregate<T>(
+    &mut self,
+    encode: impl FnOnce(&mut Self) -> Result<T, String>,
+  ) -> Result<T, String> {
+    self.consume_instructions(1)?;
+    self.encoding_depth_left = self
+      .encoding_depth_left
+      .checked_sub(1)
+      .ok_or("conversion depth limit exceeded")?;
+    let result = encode(self);
+    self.encoding_depth_left += 1;
+    result
+  }
+
+  /// Typed conversions return ordinary owned Rust values. Keep their backing
+  /// storage charged together until this handler returns, including nested
+  /// fields and earlier arguments that are still live during conversion.
+  pub(crate) fn retain_decoded_memory(&self, mut reservation: MemoryReservation) {
+    let mut total = self.decoded_memory.borrow_mut();
+    debug_assert!(reservation.belongs_to(&total.tracker));
+    // Both guards already count toward the same checked external-byte total.
+    total.bytes += std::mem::take(&mut reservation.bytes);
+  }
+
   /// Charge work to this execution before performing it. A successful charge
   /// counts toward [`Execution::executed`] and the active [`Execution::run`]
   /// allowance. An unaffordable charge returns an error and consumes no units.

@@ -552,7 +552,7 @@ let back: Dice = Dice::from_value_with_depth(ctx, value, 16)?;
 ## Features
 
 Security:
-- instruction limit: Run N instructions and then pause. Execution is resumable.
+- Instruction limit: VM steps and metered host work share the run allowance. Execution can resume after a pause at a step boundary.
 - time limit: Run until a duration is met.
 - memory limit: Limit bytes of memory usage. This is tracked internally, not using OS metrics.
 

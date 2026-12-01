@@ -2566,3 +2566,71 @@ fn vm_and_host_share_each_runs_allowance() {
   );
   assert_eq!(timed.executed(), exact.executed());
 }
+
+#[test]
+fn typed_conversions_reserve_live_host_storage_and_check_list_depth() {
+  use crate::SafelispValue;
+  let lib = Library::default().with_builtin(Builtin::contextual_value(
+    "host",
+    "check",
+    Some(0),
+    sig(&[], vec![], None, Signature::Void),
+    |ctx, _| {
+      let nested = vec![vec!["hello".to_owned()]];
+      let value = nested.to_value(ctx)?;
+      ctx.encoding_depth_left = 1;
+      assert!(nested.to_value(ctx).unwrap_err().contains("depth limit"));
+      assert!(Vec::<Vec<String>>::from_value_with_depth(ctx, value, 1)
+        .unwrap_err()
+        .contains("depth limit"));
+      assert_eq!(ctx.encoding_depth_left, 1);
+      let word = ctx.alloc_heap(SLVal::String("hello".into()));
+      let baseline = ctx.root.memory_usage(ctx.mc)?;
+      ctx.root.tracker.set_limit(Some(baseline + 9));
+      let first = String::from_value(ctx, word)?;
+      assert_eq!(first, "hello");
+      assert!(String::from_value(ctx, word)
+        .unwrap_err()
+        .contains("memory limit"));
+      assert!(Vec::<Vec<String>>::from_value(ctx, value)
+        .unwrap_err()
+        .contains("memory limit"));
+      ctx.root.tracker.set_limit(None);
+      assert_eq!(ctx.root.memory_usage(ctx.mc)?, baseline + first.len());
+      Ok(Value::Void)
+    },
+  ));
+  assert_eq!(
+    eval_main_with("[fn main [] [host::check]]", lib),
+    SLValue::Void
+  );
+}
+
+#[test]
+fn resumable_builtin_charges_the_allowance_of_each_poll() {
+  let lib = Library::default().with_builtin(Builtin::resumable(
+    "host",
+    "poll",
+    Some(0),
+    sig(&[], vec![], None, Signature::Int),
+    |ctx, _| ctx.consume_instructions(2),
+    |ctx, _| {
+      ctx.consume_instructions(3)?;
+      Ok(HostPoll::Ready(Value::Int(7)))
+    },
+  ));
+  let pkg =
+    compile_executable_from_source("[fn main [] ->Int [host::poll]]", ("main", "main"), &lib)
+      .unwrap();
+  let interp = Interpreter::with_library(pkg, lib);
+  let mut exec = interp.call_main().unwrap();
+  assert_eq!(exec.run(3).unwrap(), Status::Paused);
+  assert_eq!(exec.run(4).unwrap(), Status::Paused);
+  assert_eq!(exec.executed(), 7);
+  assert_eq!(exec.run(1).unwrap(), Status::Done(SLValue::Int(7)));
+
+  let mut short = interp.call_main().unwrap();
+  assert_eq!(short.run(3).unwrap(), Status::Paused);
+  assert_eq!(short.run(3).unwrap_err(), "instruction limit exceeded");
+  assert_eq!(short.executed(), 4);
+}

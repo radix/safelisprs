@@ -229,7 +229,11 @@ fn to_value_vec(fields: &[Field], bindings: &[Ident]) -> TokenStream {
     let ty = &f.ty;
     quote! { <#ty as ::safelisp::SafelispValue>::to_value(#b, ctx)? }
   });
-  quote! { vec![#(#exprs),*] }
+  let count = fields.len();
+  quote! {{
+    let _reservation = ctx.reserve_memory(::std::mem::size_of::<[::safelisp::Value; #count]>())?;
+    vec![#(#exprs),*]
+  }}
 }
 
 /// Statements that decode each positional field into a local `f{i}`:
@@ -345,12 +349,12 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
       ) -> Result<::safelisp::Value<'gc>, String> {
-        match self {
+        ctx.encode_aggregate(|ctx| match self {
           #pattern => {
             let __fields = #to_vec;
             ctx.alloc_struct(#module, stringify!(#name), __fields)
           }
-        }
+        })
       }
       fn from_value_with_depth<'gc>(
         ctx: &::safelisp::HostCtx<'gc, '_>,
@@ -363,6 +367,7 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
             #module, stringify!(#name),
           ));
         }
+        ctx.consume_instructions(1)?;
         let instance = ctx.struct_instance(&value, #module, stringify!(#name))?;
         let fields = &instance.fields;
         #decode
@@ -434,9 +439,9 @@ fn expand_enum(
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
       ) -> Result<::safelisp::Value<'gc>, String> {
-        match self {
+        ctx.encode_aggregate(|ctx| match self {
           #(#to_arms)*
-        }
+        })
       }
       fn from_value_with_depth<'gc>(
         ctx: &::safelisp::HostCtx<'gc, '_>,
@@ -449,6 +454,7 @@ fn expand_enum(
             #module, stringify!(#name),
           ));
         }
+        ctx.consume_instructions(1)?;
         let instance = ctx.enum_instance(&value, #module, stringify!(#name))?;
         let fields = &instance.fields;
         match instance.variant {

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::builtins::CustomTypeSpec;
-use crate::interpreter::{HostCtx, SLVal, Value};
+use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
 
 pub(crate) const SOURCE_MODULE: &str = "main";
 
@@ -122,7 +122,11 @@ impl Signature {
 /// Every field type of a `#[derive(SafelispValue)]` struct or enum must
 /// implement this trait. The crate provides impls for the integer and float
 /// primitives, `bool`, [`String`], `()`, [`Box<T>`], and [`Vec<T>`]; derive
-/// impls cover user-defined structs and enums.
+/// impls cover user-defined structs and enums. These implementations charge
+/// the active instruction budget for each converted value, list slot and
+/// copied string byte. Decoded Rust buffers count toward the memory limit for
+/// the duration of the host call. Custom implementations must meter their own
+/// guest-sized work and allocations.
 ///
 /// Positional (tuple) fields have no Rust name, so the derive requires an
 /// explicit Safelisp name via `#[safelisp(field = "name")]` on each one:
@@ -172,7 +176,7 @@ pub trait SafelispValue: Sized {
   /// Convert a Safelisp value back into this Rust type with an explicit depth
   /// limit.
   ///
-  /// Each level of nested derived struct or enum consumes one unit of `depth`;
+  /// Each nested derived struct, enum, or list consumes one unit of `depth`;
   /// the conversion returns an error once `depth` reaches zero.
   fn from_value_with_depth<'gc>(
     ctx: &HostCtx<'gc, '_>,
@@ -203,14 +207,16 @@ macro_rules! impl_int {
         fn sl_signature() -> Signature {
           Signature::Int
         }
-        fn to_value<'gc>(&self, _ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+        fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+          ctx.consume_instructions(1)?;
           Ok(Value::Int(i64::from(*self)))
         }
         fn from_value_with_depth<'gc>(
-          _ctx: &HostCtx<'gc, '_>,
+          ctx: &HostCtx<'gc, '_>,
           value: Value<'gc>,
           _depth: usize,
         ) -> Result<Self, String> {
+          ctx.consume_instructions(1)?;
           let n = value.as_int()?;
           <$ty>::try_from(n).map_err(|_| {
             format!("Int {n} does not fit in {}", stringify!($ty))
@@ -230,14 +236,16 @@ macro_rules! impl_float {
         fn sl_signature() -> Signature {
           Signature::Float
         }
-        fn to_value<'gc>(&self, _ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+        fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+          ctx.consume_instructions(1)?;
           Ok(Value::Float(f64::from(*self)))
         }
         fn from_value_with_depth<'gc>(
-          _ctx: &HostCtx<'gc, '_>,
+          ctx: &HostCtx<'gc, '_>,
           value: Value<'gc>,
           _depth: usize,
         ) -> Result<Self, String> {
+          ctx.consume_instructions(1)?;
           Ok(value.as_float()? as $ty)
         }
       }
@@ -251,14 +259,16 @@ impl SafelispValue for bool {
   fn sl_signature() -> Signature {
     Signature::Bool
   }
-  fn to_value<'gc>(&self, _ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+  fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+    ctx.consume_instructions(1)?;
     Ok(Value::Bool(*self))
   }
   fn from_value_with_depth<'gc>(
-    _ctx: &HostCtx<'gc, '_>,
+    ctx: &HostCtx<'gc, '_>,
     value: Value<'gc>,
     _depth: usize,
   ) -> Result<Self, String> {
+    ctx.consume_instructions(1)?;
     value.as_bool()
   }
 }
@@ -267,14 +277,16 @@ impl SafelispValue for () {
   fn sl_signature() -> Signature {
     Signature::Void
   }
-  fn to_value<'gc>(&self, _ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+  fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
+    ctx.consume_instructions(1)?;
     Ok(Value::Void)
   }
   fn from_value_with_depth<'gc>(
-    _ctx: &HostCtx<'gc, '_>,
+    ctx: &HostCtx<'gc, '_>,
     value: Value<'gc>,
     _depth: usize,
   ) -> Result<Self, String> {
+    ctx.consume_instructions(1)?;
     value.as_void()
   }
 }
@@ -284,15 +296,32 @@ impl SafelispValue for String {
     Signature::String
   }
   fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
-    Ok(ctx.alloc_heap(SLVal::String(self.clone())))
+    let (s, reservation) = copy_string(ctx, self)?;
+    drop(reservation);
+    Ok(ctx.alloc_heap(SLVal::String(s)))
   }
   fn from_value_with_depth<'gc>(
-    _ctx: &HostCtx<'gc, '_>,
+    ctx: &HostCtx<'gc, '_>,
     value: Value<'gc>,
     _depth: usize,
   ) -> Result<Self, String> {
-    Ok(value.as_string()?.to_string())
+    let (s, reservation) = copy_string(ctx, value.as_string()?)?;
+    ctx.retain_decoded_memory(reservation);
+    Ok(s)
   }
+}
+
+fn copy_string(ctx: &HostCtx<'_, '_>, source: &str) -> Result<(String, MemoryReservation), String> {
+  ctx.consume_instructions(1)?;
+  ctx.consume_instructions(source.len() as u64)?;
+  let mut reservation = ctx.reserve_memory(source.len())?;
+  let mut copy = String::new();
+  copy
+    .try_reserve_exact(source.len())
+    .map_err(|e| e.to_string())?;
+  ctx.reconcile_reservation(&mut reservation, copy.capacity())?;
+  copy.push_str(source);
+  Ok((copy, reservation))
 }
 
 impl<T: SafelispValue> SafelispValue for Box<T> {
@@ -309,6 +338,8 @@ impl<T: SafelispValue> SafelispValue for Box<T> {
   ) -> Result<Self, String> {
     // `Box<T>` is a transparent host-side indirection over the same Safelisp
     // value as `T`, so it forwards the depth limit unchanged.
+    let reservation = ctx.reserve_memory(std::mem::size_of::<T>())?;
+    ctx.retain_decoded_memory(reservation);
     Ok(Box::new(T::from_value_with_depth(ctx, value, depth)?))
   }
 }
@@ -318,22 +349,48 @@ impl<T: SafelispValue> SafelispValue for Vec<T> {
     Signature::list(T::sl_signature())
   }
   fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, String> {
-    let items = self
-      .iter()
-      .map(|item| item.to_value(ctx))
-      .collect::<Result<Vec<_>, _>>()?;
-    let list = ctx.list_from_vec(items);
-    Ok(ctx.alloc_heap(SLVal::List(list)))
+    ctx.encode_aggregate(|ctx| {
+      let (mut items, _reservation) = list_buffer(ctx, self.len())?;
+      for item in self {
+        items.push(item.to_value(ctx)?);
+      }
+      let list = ctx.list_from_iter(items)?;
+      Ok(ctx.alloc_heap(SLVal::List(list)))
+    })
   }
   fn from_value_with_depth<'gc>(
     ctx: &HostCtx<'gc, '_>,
     value: Value<'gc>,
     depth: usize,
   ) -> Result<Self, String> {
+    let next = depth
+      .checked_sub(1)
+      .ok_or("list conversion depth limit exceeded")?;
+    ctx.consume_instructions(1)?;
     let list = value.as_list()?;
-    list
-      .iter()
-      .map(|item| T::from_value_with_depth(ctx, item, depth))
-      .collect()
+    let (mut items, reservation) = list_buffer(ctx, list.len())?;
+    ctx.retain_decoded_memory(reservation);
+    for item in list.iter() {
+      items.push(T::from_value_with_depth(ctx, item, next)?);
+    }
+    Ok(items)
   }
+}
+
+// Pay for visiting the list slots before allocating their contiguous backing.
+// Each element then charges for its own conversion as it is reached.
+fn list_buffer<T>(
+  ctx: &HostCtx<'_, '_>,
+  len: usize,
+) -> Result<(Vec<T>, MemoryReservation), String> {
+  ctx.consume_instructions(len as u64)?;
+  let bytes = |n: usize| {
+    n.checked_mul(std::mem::size_of::<T>())
+      .ok_or("list conversion size overflow")
+  };
+  let mut reservation = ctx.reserve_memory(bytes(len)?)?;
+  let mut items = Vec::new();
+  items.try_reserve_exact(len).map_err(|e| e.to_string())?;
+  ctx.reconcile_reservation(&mut reservation, bytes(items.capacity())?)?;
+  Ok((items, reservation))
 }

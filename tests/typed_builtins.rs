@@ -79,3 +79,66 @@ fn type_check_and_host_errors_reach_the_caller() {
       .contains("does not fit in u8")
   );
 }
+
+#[derive(SafelispValue)]
+#[safelisp(module = "host")]
+enum Row {
+  Item { data: Box<Record> },
+}
+
+#[derive(SafelispValue)]
+#[safelisp(module = "host")]
+struct Record {
+  labels: Vec<String>,
+}
+
+#[builtin(module = "host")]
+fn echo(row: Row, #[capture] calls: &Rc<Cell<u32>>) -> Result<Row, String> {
+  calls.set(calls.get() + 1);
+  Ok(row)
+}
+
+#[test]
+fn nested_argument_and_return_conversions_charge_the_same_execution() {
+  use safelisp::{sig, Builtin};
+  let calls = Rc::new(Cell::new(0));
+  let types = Library::default()
+    .with_type(Row::type_spec())
+    .with_type(Record::type_spec());
+  let source = r#"fn main [] -> host::Row
+  [host::echo [new host::Row::Item data:[new host::Record labels:[std::list "hi" "abc"]]]]"#;
+  let execution = |builtin| {
+    let lib = types.clone().with_builtin(builtin);
+    let pkg = compile_executable_from_source(source, ("main", "main"), &lib).unwrap();
+    Interpreter::with_library(pkg, lib).call_main().unwrap()
+  };
+  let mut raw = execution(Builtin::contextual_value(
+    "host",
+    "echo",
+    Some(1),
+    sig(&[], vec![Row::sl_signature()], None, Row::sl_signature()),
+    |_, args| Ok(args[0]),
+  ));
+  let expected = raw.run_until_done().unwrap();
+  // One unit each for the enum, struct, list, two slots and two strings,
+  // plus five copied bytes. The return converts the same shape again.
+  let conversion = 12;
+  let at_call = raw.executed() - 1; // final Return follows echo
+  for (allowance, expected_calls) in [
+    (at_call + conversion - 1, 0),
+    (at_call + 2 * conversion - 1, 1),
+  ] {
+    calls.set(0);
+    let mut short = execution(echo(calls.clone()));
+    assert_eq!(
+      short.run(allowance).unwrap_err(),
+      "instruction limit exceeded"
+    );
+    assert!(short.executed() <= allowance);
+    assert_eq!(calls.get(), expected_calls);
+  }
+  let mut exact = execution(echo(calls.clone()));
+  let total = raw.executed() + 2 * conversion;
+  assert_eq!(exact.run(total).unwrap(), safelisp::Status::Done(expected));
+  assert_eq!(exact.executed(), total);
+}
