@@ -22,6 +22,17 @@ mod builtin;
 /// override its Safelisp function name. To access shared state in a host
 /// function, mark a shared reference parameter (`&T`) with `#[capture]` and
 /// pass the owned value to the factory when constructing your library.
+///
+/// ```
+/// use safelisp::{builtin, Library};
+///
+/// #[builtin(module = "host", name = "add-offset")]
+/// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, String> {
+///   Ok(offset + n)
+/// }
+///
+/// let library = Library::default().with_builtin(add_offset(2));
+/// ```
 #[proc_macro_attribute]
 pub fn builtin(
   attr: proc_macro::TokenStream,
