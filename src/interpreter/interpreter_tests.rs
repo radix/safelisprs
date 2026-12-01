@@ -356,7 +356,7 @@ fn extending_builtins() {
     sig(&[], vec![Signature::Int], None, Signature::Int),
     |a| match a {
       Value::Int(n) => Ok(Value::Int(n + 2)),
-      other => Err(format!("nope: {:?}", other)),
+      other => Err(format!("nope: {:?}", other).into()),
     },
   ));
   let source = "[fn main [] ->Int [add2 3]]".to_string();
@@ -2620,7 +2620,7 @@ fn resumable_builtin_charges_the_allowance_of_each_poll() {
     "poll",
     Some(0),
     sig(&[], vec![], None, Signature::Int),
-    |ctx, _| Ok(ctx.consume_instructions(2)?),
+    |ctx, _| ctx.consume_instructions(2),
     |ctx, _| {
       ctx.consume_instructions(3)?;
       Ok(HostPoll::Ready(Value::Int(7)))

@@ -175,6 +175,13 @@ pub enum HostError {
   OutOfInstructions,
 }
 
+impl HostError {
+  /// Make this error terminal when retrying could repeat a side effect.
+  pub fn into_runtime(self) -> Self {
+    Self::Runtime(self.into())
+  }
+}
+
 impl ::std::fmt::Display for HostError {
   fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
     match self {
@@ -301,12 +308,13 @@ impl Builtin {
   /// cannot prevent them from allocating untracked memory, blocking, or
   /// otherwise affecting the process. Implementations must reserve
   /// guest-sized Rust-heap allocations through [`HostCtx::reserve_memory`].
+  /// Handler errors are terminal. Use [`Self::restartable_value`] to allow retries.
   pub fn contextual(
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
     signature: BuiltinSignature,
-    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<SLVal<'gc>, String>
+    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<SLVal<'gc>, HostError>
       + 'static,
   ) -> Self {
     Self::contextual_value(module, name, num_params, signature, move |ctx, args| {
@@ -323,11 +331,11 @@ impl Builtin {
     name: &'static str,
     num_params: Option<u16>,
     signature: BuiltinSignature,
-    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, String>
+    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
       + 'static,
   ) -> Self {
     Self::restartable_value(module, name, num_params, signature, move |ctx, args| {
-      func(ctx, args).map_err(HostError::Runtime)
+      func(ctx, args).map_err(HostError::into_runtime)
     })
   }
 
@@ -357,18 +365,19 @@ impl Builtin {
   /// Construct a builtin whose callback into Safelisp can pause and resume
   /// through the ordinary interpreter loop. The start function stores durable
   /// state on the VM stack; the resume function advances that state by one
-  /// host scheduling step.
+  /// host scheduling step. Errors from either handler end the execution.
+  /// Use [`Self::resumable_with_retries`] to allow a failed charge to pause.
   pub fn resumable(
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
     signature: BuiltinSignature,
-    start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), String>
+    start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), HostError>
       + 'static,
     resume: impl for<'gc, 'call> Fn(
         &mut HostCtx<'gc, 'call>,
         Option<Value<'gc>>,
-      ) -> Result<HostPoll<'gc>, String>
+      ) -> Result<HostPoll<'gc>, HostError>
       + 'static,
   ) -> Self {
     Self::resumable_with_retries(
@@ -376,8 +385,8 @@ impl Builtin {
       name,
       num_params,
       signature,
-      move |ctx, args| start(ctx, args).map_err(HostError::Runtime),
-      move |ctx, result| resume(ctx, result).map_err(HostError::Runtime),
+      move |ctx, args| start(ctx, args).map_err(HostError::into_runtime),
+      move |ctx, result| resume(ctx, result).map_err(HostError::into_runtime),
     )
   }
 
@@ -417,7 +426,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     signature: BuiltinSignature,
-    func: impl for<'gc> Fn(Value<'gc>) -> Result<Value<'gc>, String> + 'static,
+    func: impl for<'gc> Fn(Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
@@ -427,7 +436,7 @@ impl Builtin {
         signature,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
-        func(args[0]).map_err(HostError::Runtime)
+        func(args[0]).map_err(HostError::into_runtime)
       })),
     }
   }
@@ -437,7 +446,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     signature: BuiltinSignature,
-    func: impl for<'gc> Fn(Value<'gc>, Value<'gc>) -> Result<Value<'gc>, String> + 'static,
+    func: impl for<'gc> Fn(Value<'gc>, Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
@@ -447,7 +456,7 @@ impl Builtin {
         signature,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
-        func(args[0], args[1]).map_err(HostError::Runtime)
+        func(args[0], args[1]).map_err(HostError::into_runtime)
       })),
     }
   }
@@ -460,7 +469,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     signature: BuiltinSignature,
-    func: impl for<'gc> Fn(&[Value<'gc>]) -> Result<Value<'gc>, String> + 'static,
+    func: impl for<'gc> Fn(&[Value<'gc>]) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
@@ -470,7 +479,7 @@ impl Builtin {
         signature,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
-        func(args).map_err(HostError::Runtime)
+        func(args).map_err(HostError::into_runtime)
       })),
     }
   }
