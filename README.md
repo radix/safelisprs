@@ -35,30 +35,12 @@ assert_eq!(execution.run_until_done()?, SLValue::Int(144));
 
 ### Instruction Count Limits
 
-`Execution::run(n)` allows `n` units shared by VM steps and metered host work.
-A bounded run returns `Status::Paused` at a step boundary or when restartable
-host work cannot pay its next charge. Resume the same execution with another
-call to `run`. **A call to `run(n)` does not guarantee forward progress.** A
-builtin that needs several instruction units in one invocation can pause on
-every attempt if the slice is too small. Supply a larger slice to complete it.
-Successful charges from every attempt count toward `execution.executed()`;
-an unaffordable charge consumes no units. Time limits are checked between VM steps.
+`Execution::run(budget)` executes at most `budget` Safelisp bytecode instructions.
+Builtin host functions share that budget when they call `consume_instructions`
+to account for their work.
 
-Host authors can register a `Builtin::restartable_value` or use
-`Builtin::resumable_with_retries` for a function with separate start and poll
-callbacks. Call `ctx.consume_instructions(n)?` before performing work. Returning
-`HostError::OutOfInstructions` allows the VM to repeat the current invocation
-with the original arguments, or the current poll with its pending callback
-result. Before any possible retry, leave shared values, host state and the VM
-stack untouched. Schedule guest callbacks only after completing those checks.
-Ordinary string errors (including a stringified budget error) are terminal.
-Discard an execution that returns a runtime error.
-
-The `#[builtin]` macro retries typed argument decoding before invoking the
-handler. Use `#[builtin(module = "host", restartable)]` and a
-`Result<T, HostError>` return type to opt a handler into the same contract.
-Ordinary handlers run once. A result encoding error is terminal because the
-handler may already have drawn randomness or committed other effects.
+When the interpreter reaches the limit between instructions or in restartable
+host work, it returns `Status::Paused`. Resume it with another call to `run`.
 
 ```rust
 let source = r#"
@@ -569,7 +551,7 @@ let back: Dice = Dice::from_value_with_depth(ctx, value, 16)?;
 ## Features
 
 Security:
-- Instruction limit: VM steps and metered host work share the run allowance. Execution can resume after a pause at a step boundary or within restartable host work.
+- Instruction limit: Run up to N instructions and then pause. Resuming within a Rust builtin requires that work to be restartable.
 - time limit: Run until a duration is met.
 - memory limit: Limit bytes of memory usage. This is tracked internally, not using OS metrics.
 

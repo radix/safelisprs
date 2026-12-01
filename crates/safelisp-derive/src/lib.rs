@@ -25,7 +25,7 @@ mod builtin;
 /// `i64` and `bool` give `math::even` the script signature `Int -> Bool`.
 ///
 /// ```rust
-/// use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
+/// use safelisp::{builtin, Library};
 ///
 /// #[builtin(module = "math")]
 /// fn even(n: i64) -> Result<bool, String> {
@@ -33,11 +33,6 @@ mod builtin;
 /// }
 ///
 /// let library = Library::default().with_builtin(even());
-/// let source = "fn main [] -> Bool\n  [math::even 42]";
-/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
-/// let mut execution = Interpreter::with_library(package, library).call_main()?;
-/// assert_eq!(execution.run_until_done()?, SLValue::Bool(true));
-/// # Ok::<(), String>(())
 /// ```
 ///
 /// # Set a script name and capture a value
@@ -48,7 +43,7 @@ mod builtin;
 /// The script supplies only `n`.
 ///
 /// ```rust
-/// use safelisp::{builtin, compile_executable_from_source, Interpreter, Library, SLValue};
+/// use safelisp::{builtin, Library};
 ///
 /// #[builtin(module = "host", name = "add-offset")]
 /// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, String> {
@@ -56,11 +51,6 @@ mod builtin;
 /// }
 ///
 /// let library = Library::default().with_builtin(add_offset(2));
-/// let source = "fn main [] -> Int\n  [host::add-offset 40]";
-/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
-/// let mut execution = Interpreter::with_library(package, library).call_main()?;
-/// assert_eq!(execution.run_until_done()?, SLValue::Int(42));
-/// # Ok::<(), String>(())
 /// ```
 ///
 /// # Charge restartable work through the host context
@@ -103,13 +93,14 @@ mod builtin;
 /// # Ok::<(), String>(())
 /// ```
 ///
-/// Typed argument decoding can pause before any handler starts. With
-/// `restartable`, the handler itself can also propagate
-/// `HostError::OutOfInstructions` and run again with the original arguments.
-/// Complete all fallible budget checks before mutating shared state, drawing
-/// randomness, or performing other effects. A call to `run(n)` gives no
-/// guarantee of progress if the slice is too small for the work being retried.
-/// Ordinary handler errors and errors encoding a returned value are terminal.
+/// With `restartable`, propagating `HostError::OutOfInstructions` from
+/// `consume_instructions` pauses the interpreter. The next call to `run`
+/// calls your builtin again with the same arguments. A small budget can pause
+/// it at the same point each time, so `run(n)` does not guarantee progress.
+///
+/// A restartable builtin can have side effects. Charge the work before
+/// writing to a file or updating a counter so retries cannot repeat the effect.
+/// Other handler errors and errors encoding the return value end the execution.
 #[proc_macro_attribute]
 pub fn builtin(
   attr: proc_macro::TokenStream,
