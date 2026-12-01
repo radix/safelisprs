@@ -12,13 +12,16 @@ use syn::{
 
 mod builtin;
 
-/// Define a fixed-arity builtin using Rust types that implement `SafelispValue`.
+/// The `#[builtin]` macro is a convenient way to define host functions.
 ///
-/// The annotated function returns `Result<T, String>`. Its name becomes a
-/// factory for a `Builtin`; use `name = "..."` to override its script name.
-/// A shared reference marked `#[capture]` is supplied to the factory as an
-/// owned value, and borrowed by the handler each time the builtin is called.
-
+/// The wrapped function can accept arguments that implement `SafelispValue` and
+/// return a `Result<T, String>` as long as `T` implements `SafelispValue`.
+///
+/// The function is replaced with a factory for a `Builtin`, so you call it and
+/// pass its result to `Library::with_builtin`. Use the `name` argument to
+/// override its Safelisp function name. To access shared state in a host
+/// function, mark a shared reference parameter (`&T`) with `#[capture]` and
+/// pass the owned value to the factory when constructing your library.
 #[proc_macro_attribute]
 pub fn builtin(
   attr: proc_macro::TokenStream,
