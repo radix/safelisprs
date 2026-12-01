@@ -1549,9 +1549,15 @@ impl<'gc> ExecRoot<'gc> {
         None
       };
       let mut ctx = HostCtx::new(self, mc, package, library);
+      let poll_frame_count = ctx.root.frames.len();
       let result = builtin.resume(&mut ctx, pending_result);
       match ctx.finish_attempt(result)? {
-        Some(HostPoll::Ready(value)) => self.complete_host_frame(value)?,
+        Some(HostPoll::Ready(value)) => {
+          if self.frames.len() != poll_frame_count || *self.awaiting_call_mut()? {
+            return Err("host poll must return Pending after scheduling a callback".into());
+          }
+          self.complete_host_frame(value)?;
+        }
         Some(HostPoll::Pending) => {}
         None => {
           if let Some(value) = pending_result {

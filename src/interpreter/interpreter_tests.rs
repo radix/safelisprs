@@ -2783,3 +2783,80 @@ fn a_runtime_error_or_a_modified_stack_cannot_request_a_retry() {
     }
   }
 }
+
+#[test]
+fn dynamic_variadic_retry_resumes_with_the_original_values() {
+  let builtin = Builtin::restartable_value(
+    "host",
+    "digits",
+    None,
+    sig(&[], vec![], Some(Signature::Int), Signature::Int),
+    |ctx, args| {
+      ctx.consume_instructions(8)?;
+      let mut digits = 0;
+      for arg in args {
+        digits = 10 * digits + arg.as_int()?;
+      }
+      Ok(Value::Int(digits))
+    },
+  );
+  let lib = Library::default().with_builtin(builtin);
+  let pkg = compile_executable_from_source(
+    "[fn main [] ->Int [let f host::digits] [f 1 2 3]]",
+    ("main", "main"),
+    &lib,
+  )
+  .unwrap();
+  let interp = Interpreter::with_library(pkg, lib);
+  let mut exec = interp.call_main().unwrap();
+  let mut direct = interp.call_main().unwrap();
+  assert_eq!(direct.run_until_done().unwrap(), SLValue::Int(123));
+  assert_eq!(exec.run(direct.executed() - 2).unwrap(), Status::Paused);
+  assert_eq!(exec.run_until_done().unwrap(), SLValue::Int(123));
+}
+
+#[test]
+fn a_poll_cannot_complete_while_its_callback_is_suspended() {
+  let lib = Library::default()
+    .with_builtin(Builtin::restartable_value(
+      "host",
+      "child",
+      Some(0),
+      sig(&[], vec![], None, Signature::Int),
+      |ctx, _| {
+        ctx.consume_instructions(4)?;
+        Ok(Value::Int(7))
+      },
+    ))
+    .with_builtin(Builtin::resumable_with_retries(
+      "host",
+      "parent",
+      Some(1),
+      sig(
+        &[],
+        vec![Signature::function(vec![], Signature::Int)],
+        None,
+        Signature::Int,
+      ),
+      |ctx, args| {
+        ctx.push(args[0]);
+        Ok(())
+      },
+      |ctx, _| {
+        let f = ctx.pop()?;
+        ctx.call(f, &[])?;
+        Ok(HostPoll::Ready(Value::Int(1)))
+      },
+    ));
+  let pkg = compile_executable_from_source(
+    "[fn main [] ->Int [host::parent host::child]]",
+    ("main", "main"),
+    &lib,
+  )
+  .unwrap();
+  let mut exec = Interpreter::with_library(pkg, lib).call_main().unwrap();
+  assert_eq!(
+    exec.run(3).unwrap_err(),
+    "host poll must return Pending after scheduling a callback"
+  );
+}
