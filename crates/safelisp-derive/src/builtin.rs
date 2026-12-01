@@ -44,6 +44,8 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
   let mut params = Vec::new();
   let mut raw_args = Vec::new();
   let mut call_args = Vec::new();
+  let mut decode_args = Vec::new();
+  let mut has_context = false;
   let ctx = format_ident!("__safelisp_ctx", span = Span::mixed_site());
   for arg in &mut sig.inputs {
     let FnArg::Typed(arg) = arg else {
@@ -53,12 +55,28 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
       ));
     };
     let ty = &arg.ty;
-    if let Some(i) = arg
-      .attrs
-      .iter()
-      .position(|attr| attr.path().is_ident("capture"))
-    {
-      arg.attrs.remove(i).meta.require_path_only()?;
+    let is_marker =
+      |attr: &syn::Attribute| attr.path().is_ident("capture") || attr.path().is_ident("context");
+    if let Some(i) = arg.attrs.iter().position(is_marker) {
+      let marker = arg.attrs.remove(i);
+      marker.meta.require_path_only()?;
+      if let Some(extra) = arg.attrs.iter().find(|attr| is_marker(attr)) {
+        return Err(syn::Error::new_spanned(
+          extra,
+          "expected one builtin parameter attribute",
+        ));
+      }
+      if marker.path().is_ident("context") {
+        if has_context {
+          return Err(syn::Error::new_spanned(
+            marker,
+            "expected only one context parameter",
+          ));
+        }
+        has_context = true;
+        call_args.push(quote!(#ctx));
+        continue;
+      }
       let Pat::Ident(pat) = arg.pat.as_ref() else {
         return Err(syn::Error::new_spanned(
           &arg.pat,
@@ -83,7 +101,9 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
       call_args.push(quote!(&#capture));
     } else {
       let raw = format_ident!("__arg_{}", params.len(), span = Span::mixed_site());
-      call_args.push(quote!(<#ty as ::safelisp::SafelispValue>::from_value(#ctx, *#raw)?));
+      decode_args
+        .push(quote!(let #raw = <#ty as ::safelisp::SafelispValue>::from_value(#ctx, *#raw)?;));
+      call_args.push(quote!(#raw));
       raw_args.push(raw);
       params.push(quote!(<#ty as ::safelisp::SafelispValue>::sl_signature()));
     }
@@ -107,6 +127,7 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
           let [#(#raw_args),*] = args else {
             return Err(format!("{}::{} expects {} arguments", #module, #name, #arity));
           };
+          #(#decode_args)*
           let result = #handler(#(#call_args),*)?;
           ::safelisp::SafelispValue::to_value(&result, #ctx)
         },

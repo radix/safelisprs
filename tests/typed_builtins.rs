@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use safelisp::{
-  builtin, compile_executable_from_source, Interpreter, Library, SLValue, SafelispType,
+  builtin, compile_executable_from_source, HostCtx, Interpreter, Library, SLValue, SafelispType,
   SafelispValue, Signature,
 };
 
@@ -13,10 +13,12 @@ struct Point {
 
 #[builtin(module = "host", name = "add-points")]
 fn add_points(
+  #[context] ctx: &mut HostCtx<'_, '_>,
   points: Vec<Point>,
   #[capture] total: &Rc<Cell<i64>>,
   offset: i64,
 ) -> Result<i64, String> {
+  ctx.consume_instructions(points.len() as u64)?;
   if points.is_empty() {
     return Err("need at least one point".into());
   }

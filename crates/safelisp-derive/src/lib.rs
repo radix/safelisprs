@@ -22,6 +22,9 @@ mod builtin;
 /// override its Safelisp function name. To access shared state in a host
 /// function, mark a shared reference parameter (`&T`) with `#[capture]` and
 /// pass the owned value to the factory when constructing your library.
+/// Mark a `&HostCtx` or `&mut HostCtx` parameter with `#[context]` to receive
+/// the active host context on each call, for example to charge instructions.
+/// Only ordinary parameters appear in the script signature.
 ///
 /// ```
 /// use safelisp::{builtin, Library};
