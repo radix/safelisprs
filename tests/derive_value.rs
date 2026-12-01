@@ -124,7 +124,7 @@ fn library() -> Library {
       "make-flat",
       Some(0),
       sig(&[], vec![], None, Signature::named("arp", "Dice")),
-      |ctx, _args| Dice::Flat { value: -3 }.to_value(ctx),
+      |ctx, _args| Ok(Dice::Flat { value: -3 }.to_value(ctx)?),
     ))
     .with_builtin(Builtin::contextual_value(
       "host",

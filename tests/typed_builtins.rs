@@ -124,21 +124,70 @@ fn nested_argument_and_return_conversions_charge_the_same_execution() {
   // plus five copied bytes. The return converts the same shape again.
   let conversion = 12;
   let at_call = raw.executed() - 1; // final Return follows echo
-  for (allowance, expected_calls) in [
-    (at_call + conversion - 1, 0),
-    (at_call + 2 * conversion - 1, 1),
-  ] {
-    calls.set(0);
-    let mut short = execution(echo(calls.clone()));
-    assert_eq!(
-      short.run(allowance).unwrap_err(),
-      "instruction limit exceeded"
-    );
-    assert!(short.executed() <= allowance);
-    assert_eq!(calls.get(), expected_calls);
-  }
+  let mut input = execution(echo(calls.clone()));
+  let allowance = at_call + conversion - 1;
+  assert_eq!(input.run(allowance).unwrap(), safelisp::Status::Paused);
+  assert!(input.executed() <= allowance);
+  assert_eq!(calls.get(), 0);
+  assert_eq!(
+    input.run(2 * conversion + 2).unwrap(),
+    safelisp::Status::Done(expected.clone())
+  );
+  assert_eq!(calls.get(), 1);
+
+  calls.set(0);
+  let mut output = execution(echo(calls.clone()));
+  assert_eq!(
+    output.run(at_call + 2 * conversion - 1).unwrap_err(),
+    "instruction limit exceeded"
+  );
+  assert_eq!(calls.get(), 1);
+
   let mut exact = execution(echo(calls.clone()));
   let total = raw.executed() + 2 * conversion;
   assert_eq!(exact.run(total).unwrap(), safelisp::Status::Done(expected));
   assert_eq!(exact.executed(), total);
+}
+
+#[test]
+fn typed_handlers_opt_in_to_retry_before_effects() {
+  use safelisp::{HostError, Status};
+
+  #[builtin(module = "host", restartable)]
+  fn checked(
+    #[context] ctx: &HostCtx<'_, '_>,
+    #[capture] calls: &Rc<Cell<u32>>,
+  ) -> Result<i64, HostError> {
+    ctx.consume_instructions(4)?;
+    calls.set(calls.get() + 1);
+    Ok(7)
+  }
+
+  #[builtin(module = "host")]
+  fn ordinary(
+    #[context] ctx: &HostCtx<'_, '_>,
+    #[capture] calls: &Rc<Cell<u32>>,
+  ) -> Result<i64, HostError> {
+    calls.set(calls.get() + 1);
+    ctx.consume_instructions(4)?;
+    Ok(7)
+  }
+
+  let calls = Rc::new(Cell::new(0));
+  let exec = |name, builtin| {
+    let lib = Library::default().with_builtin(builtin);
+    let source = format!("[fn main [] ->Int [host::{name}]]");
+    let pkg = compile_executable_from_source(&source, ("main", "main"), &lib).unwrap();
+    Interpreter::with_library(pkg, lib).call_main().unwrap()
+  };
+  let mut retry = exec("checked", checked(calls.clone()));
+  assert_eq!(retry.run(3).unwrap(), Status::Paused);
+  assert_eq!(calls.get(), 0);
+  assert_eq!(retry.run(7).unwrap(), Status::Done(SLValue::Int(7)));
+  assert_eq!(calls.get(), 1);
+
+  calls.set(0);
+  let mut once = exec("ordinary", ordinary(calls.clone()));
+  assert_eq!(once.run(3).unwrap_err(), "instruction limit exceeded");
+  assert_eq!(calls.get(), 1);
 }

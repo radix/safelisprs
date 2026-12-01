@@ -15,7 +15,8 @@ mod builtin;
 /// The `#[builtin]` macro is a convenient way to define host functions.
 ///
 /// The wrapped function can accept arguments that implement `SafelispValue` and
-/// return a `Result<T, String>` as long as `T` implements `SafelispValue`.
+/// return a `Result<T, String>` or `Result<T, HostError>` when `T` implements
+/// `SafelispValue`.
 ///
 /// The function is replaced with a factory for a `Builtin`, so you call it and
 /// pass its result to `Library::with_builtin`. Use the `name` argument to
@@ -25,6 +26,13 @@ mod builtin;
 /// Mark a `&HostCtx` or `&mut HostCtx` parameter with `#[context]` to receive
 /// the active host context on each call, for example to charge instructions.
 /// Only ordinary parameters appear in the script signature.
+///
+/// Argument decoding can pause and retry before the handler starts. To opt
+/// the handler itself into retries, use `#[builtin(module = "host", restartable)]`
+/// and return `Result<T, HostError>`. Propagate instruction exhaustion before
+/// mutating shared state, drawing randomness, or performing other effects.
+/// With the default attribute, a handler error is terminal. Result encoding
+/// errors are always terminal because the handler has already returned.
 ///
 /// ```
 /// use safelisp::{builtin, Library};
@@ -348,11 +356,11 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
       fn to_value<'gc>(
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
-      ) -> Result<::safelisp::Value<'gc>, String> {
+      ) -> Result<::safelisp::Value<'gc>, ::safelisp::HostError> {
         ctx.encode_aggregate(|ctx| match self {
           #pattern => {
             let __fields = #to_vec;
-            ctx.alloc_struct(#module, stringify!(#name), __fields)
+            Ok(ctx.alloc_struct(#module, stringify!(#name), __fields)?)
           }
         })
       }
@@ -360,12 +368,12 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
         ctx: &::safelisp::HostCtx<'gc, '_>,
         value: ::safelisp::Value<'gc>,
         depth: usize,
-      ) -> Result<Self, String> {
+      ) -> Result<Self, ::safelisp::HostError> {
         if depth == 0 {
           return Err(format!(
             "{}::{} conversion depth limit exceeded",
             #module, stringify!(#name),
-          ));
+          ).into());
         }
         ctx.consume_instructions(1)?;
         let instance = ctx.struct_instance(&value, #module, stringify!(#name))?;
@@ -402,7 +410,7 @@ fn expand_enum(
     quote! {
       #pattern => {
         let __fields = #to_vec;
-        ctx.alloc_enum(#module, stringify!(#name), stringify!(#vname), __fields)
+        Ok(ctx.alloc_enum(#module, stringify!(#name), stringify!(#vname), __fields)?)
       }
     }
   });
@@ -438,7 +446,7 @@ fn expand_enum(
       fn to_value<'gc>(
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
-      ) -> Result<::safelisp::Value<'gc>, String> {
+      ) -> Result<::safelisp::Value<'gc>, ::safelisp::HostError> {
         ctx.encode_aggregate(|ctx| match self {
           #(#to_arms)*
         })
@@ -447,19 +455,19 @@ fn expand_enum(
         ctx: &::safelisp::HostCtx<'gc, '_>,
         value: ::safelisp::Value<'gc>,
         depth: usize,
-      ) -> Result<Self, String> {
+      ) -> Result<Self, ::safelisp::HostError> {
         if depth == 0 {
           return Err(format!(
             "{}::{} conversion depth limit exceeded",
             #module, stringify!(#name),
-          ));
+          ).into());
         }
         ctx.consume_instructions(1)?;
         let instance = ctx.enum_instance(&value, #module, stringify!(#name))?;
         let fields = &instance.fields;
         match instance.variant {
           #(#from_arms)*
-          n => Err(format!("invalid {}::{} variant index {}", #module, stringify!(#name), n)),
+          n => Err(format!("invalid {}::{} variant index {}", #module, stringify!(#name), n).into()),
         }
       }
     }

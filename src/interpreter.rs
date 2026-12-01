@@ -2388,8 +2388,8 @@ impl<'gc, 'call> HostCtx<'gc, 'call> {
   #[doc(hidden)]
   pub fn encode_aggregate<T>(
     &mut self,
-    encode: impl FnOnce(&mut Self) -> Result<T, String>,
-  ) -> Result<T, String> {
+    encode: impl FnOnce(&mut Self) -> Result<T, HostError>,
+  ) -> Result<T, HostError> {
     self.consume_instructions(1)?;
     self.encoding_depth_left = self
       .encoding_depth_left

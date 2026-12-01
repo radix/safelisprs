@@ -2579,9 +2579,14 @@ fn typed_conversions_reserve_live_host_storage_and_check_list_depth() {
       let nested = vec![vec!["hello".to_owned()]];
       let value = nested.to_value(ctx)?;
       ctx.encoding_depth_left = 1;
-      assert!(nested.to_value(ctx).unwrap_err().contains("depth limit"));
+      assert!(nested
+        .to_value(ctx)
+        .unwrap_err()
+        .to_string()
+        .contains("depth limit"));
       assert!(Vec::<Vec<String>>::from_value_with_depth(ctx, value, 1)
         .unwrap_err()
+        .to_string()
         .contains("depth limit"));
       assert_eq!(ctx.encoding_depth_left, 1);
       let word = ctx.alloc_heap(SLVal::String("hello".into()));
@@ -2591,9 +2596,11 @@ fn typed_conversions_reserve_live_host_storage_and_check_list_depth() {
       assert_eq!(first, "hello");
       assert!(String::from_value(ctx, word)
         .unwrap_err()
+        .to_string()
         .contains("memory limit"));
       assert!(Vec::<Vec<String>>::from_value(ctx, value)
         .unwrap_err()
+        .to_string()
         .contains("memory limit"));
       ctx.root.tracker.set_limit(None);
       assert_eq!(ctx.root.memory_usage(ctx.mc)?, baseline + first.len());

@@ -54,6 +54,12 @@ stack untouched. Schedule guest callbacks only after completing those checks.
 Ordinary string errors (including a stringified budget error) are terminal.
 Discard an execution that returns a runtime error.
 
+The `#[builtin]` macro retries typed argument decoding before invoking the
+handler. Use `#[builtin(module = "host", restartable)]` and a
+`Result<T, HostError>` return type to opt a handler into the same contract.
+Ordinary handlers run once. A result encoding error is terminal because the
+handler may already have drawn randomness or committed other effects.
+
 ```rust
 let source = r#"
 fn loop [] -> Int

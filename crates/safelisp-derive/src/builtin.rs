@@ -7,13 +7,21 @@ use syn::{
 pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<TokenStream> {
   let mut module = None;
   let mut name = None;
+  let mut restartable = false;
   let parser = syn::meta::parser(|meta| {
+    if meta.path.is_ident("restartable") {
+      if restartable {
+        return Err(meta.error("duplicate restartable option"));
+      }
+      restartable = true;
+      return Ok(());
+    }
     let slot = if meta.path.is_ident("module") {
       &mut module
     } else if meta.path.is_ident("name") {
       &mut name
     } else {
-      return Err(meta.error("expected module or name"));
+      return Err(meta.error("expected module, name or restartable"));
     };
     if slot.is_some() {
       return Err(meta.error("duplicate builtin option"));
@@ -115,21 +123,32 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
   let handler = format_ident!("__safelisp_handler", span = Span::mixed_site());
   let factory = sig.ident.clone();
   sig.ident = handler.clone();
+  let invoke = if restartable {
+    quote! {
+      let outcome: Result<_, ::safelisp::HostError> = #handler(#(#call_args),*);
+      let result = outcome?;
+    }
+  } else {
+    quote! {
+      let result = #handler(#(#call_args),*).map_err(|e| ::safelisp::HostError::Runtime(e.into()))?;
+    }
+  };
   Ok(quote! {
     #(#attrs)*
     #vis fn #factory(#(#captures),*) -> ::safelisp::Builtin {
       #function
-      ::safelisp::Builtin::contextual_value(
+      ::safelisp::Builtin::restartable_value(
         #module, #name, Some(#arity),
         ::safelisp::sig(&[], vec![#(#params),*], None,
           <#result_type as ::safelisp::SafelispValue>::sl_signature()),
         move |#ctx, args| {
           let [#(#raw_args),*] = args else {
-            return Err(format!("{}::{} expects {} arguments", #module, #name, #arity));
+            return Err(format!("{}::{} expects {} arguments", #module, #name, #arity).into());
           };
           #(#decode_args)*
-          let result = #handler(#(#call_args),*)?;
+          #invoke
           ::safelisp::SafelispValue::to_value(&result, #ctx)
+            .map_err(|e| ::safelisp::HostError::Runtime(e.into()))
         },
       )
     }
