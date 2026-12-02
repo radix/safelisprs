@@ -8,7 +8,7 @@ use rand_core::{RngCore, SeedableRng};
 use crate::interpreter::{CellContents, HostCtx, Value};
 use crate::types::Signature;
 
-use super::{sig, Builtin, CustomTypeSpec, Library};
+use super::{sig, Builtin, CustomTypeSpec, HostError, Library};
 
 /// Construct the random-number builtin library.
 pub fn library() -> Library {
@@ -76,13 +76,13 @@ pub fn library() -> Library {
 fn choice<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("rand::choice!", args);
   let rng = a.value(0)?;
   let items = a.list(1)?;
   let cell = rng_state_cell(ctx, rng, "rand::choice!")?;
   if items.is_empty() {
-    return Err("rand::choice!: cannot choose from an empty list".to_string());
+    return Err("rand::choice!: cannot choose from an empty list".into());
   }
   let sides = i64::try_from(items.len())
     .map_err(|_| "rand::choice!: list is too long to choose from".to_string())?;
@@ -94,7 +94,7 @@ fn choice<'gc, 'call>(
     .set(Value::Int(next));
   items
     .get((roll - 1) as usize)
-    .ok_or_else(|| "rand::choice!: generated index is out of range".to_string())
+    .ok_or_else(|| "rand::choice!: generated index is out of range".into())
 }
 
 /// Construct a `rand::Rng` value initialized directly with `seed`.
@@ -127,26 +127,23 @@ pub fn alloc_rng<'gc, 'call>(
 fn rng<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("rand::rng", args);
   let parent = a.int(0)?;
   let namespace = a.string(1)?;
-  alloc_rng(ctx, rand_rng(parent, namespace))
+  alloc_rng(ctx, rand_rng(parent, namespace)).map_err(Into::into)
 }
 
 fn roll<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("rand::roll!", args);
   let rng = a.value(0)?;
   let sides = a.int(1)?;
   let cell = rng_state_cell(ctx, rng, "rand::roll!")?;
   if sides <= 0 {
-    return Err(format!(
-      "rand::roll!: sides must be positive, got {}",
-      sides
-    ));
+    return Err(format!("rand::roll!: sides must be positive, got {}", sides).into());
   }
   let seed = rng_seed(cell, "rand::roll!")?;
   let (roll, next) = rand_roll(seed, sides);

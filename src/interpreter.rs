@@ -1,10 +1,10 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gc_arena::{collect::Collect, Arena, Gc, Mutation, RefLock, Rootable};
 
-use crate::builtins::Library;
+use crate::builtins::{HostError, Library};
 use crate::compiler::{Callable, Instruction, LinkedFunction as Function, Package};
 
 pub mod list;
@@ -442,6 +442,8 @@ impl<T> std::ops::IndexMut<usize> for TrackedVec<T> {
 #[derive(Collect)]
 #[collect(no_drop)]
 struct ExecRoot<'gc> {
+  #[collect(require_static)]
+  instructions: InstructionCounter,
   stack: TrackedVec<Value<'gc>>,
   frames: TrackedVec<Frame<'gc>>,
   /// Per-execution memory tracker. Owns the running external-bytes count (Rust
@@ -453,6 +455,27 @@ struct ExecRoot<'gc> {
   /// `stack`/`frames`/`locals` capacity is charged to the same tracker.
   #[collect(require_static)]
   tracker: SharedTracker,
+}
+
+/// VM steps and host work share the allowance of the current run. Keep the
+/// remaining allowance separate so a saturated lifetime total still meters runs.
+#[derive(Default)]
+struct InstructionCounter {
+  executed: Cell<u64>,
+  remaining: Cell<Option<u64>>,
+}
+
+impl InstructionCounter {
+  fn consume(&self, n: u64) -> Result<(), HostError> {
+    if let Some(remaining) = self.remaining.get() {
+      let left = remaining
+        .checked_sub(n)
+        .ok_or(HostError::OutOfInstructions)?;
+      self.remaining.set(Some(left));
+    }
+    self.executed.set(self.executed.get().saturating_add(n));
+    Ok(())
+  }
 }
 
 impl<'gc> ExecRoot<'gc> {
@@ -581,8 +604,14 @@ struct FunctionFrame<'gc> {
 /// Safelisp call to finish.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Collect)]
 #[collect(no_drop)]
-struct HostFrame {
-  awaiting_call: bool,
+enum HostFrame {
+  /// Arguments remain rooted on the value stack until this invocation succeeds.
+  RetryCall {
+    arity: u16,
+  },
+  Poll {
+    awaiting_call: bool,
+  },
 }
 
 /// The mutable contents of a `Cell`: a shared handle to any runtime value.
@@ -1081,7 +1110,6 @@ pub struct Execution {
   arena: Arena<Rootable![ExecRoot<'_>]>,
   package: Package,
   library: Library,
-  executed: u64,
   /// Per-execution memory tracker, shared with every `Accounted` box in this
   /// arena. `Execution` owns the canonical `Rc`; cloned into each `Accounted`
   /// at allocation (see `ExecRoot::alloc_heap`).
@@ -1093,6 +1121,7 @@ impl Execution {
     let tracker = Rc::new(MemoryTracker::new());
     let tracker_for_root = tracker.clone();
     let arena = Arena::new(move |_mc| ExecRoot {
+      instructions: InstructionCounter::default(),
       stack: TrackedVec::new(tracker_for_root.clone()),
       frames: TrackedVec::new(tracker_for_root.clone()),
       tracker: tracker_for_root.clone(),
@@ -1101,7 +1130,6 @@ impl Execution {
       arena,
       package,
       library,
-      executed: 0,
       tracker,
     }
   }
@@ -1111,9 +1139,11 @@ impl Execution {
     self.arena.mutate(|_, root| root.is_done())
   }
 
-  /// The cumulative number of bytecodes executed by this execution.
+  /// The cumulative number of VM steps and instruction units charged by host functions.
   pub fn executed(&self) -> u64 {
-    self.executed
+    self
+      .arena
+      .mutate(|_, root| root.instructions.executed.get())
   }
 
   /// The number of items currently on the value stack.
@@ -1179,17 +1209,20 @@ impl Execution {
     self.arena.finish_cycle();
   }
 
-  /// Run up to `n` bytecodes. Returns `Paused` if the budget exhausted before
-  /// completion, or `Done(v)` if the program completed. Errors propagate via
-  /// `Err`. The cumulative count of executed bytecodes is available on
-  /// [`Execution::executed`] after the call returns.
+  /// Run with an allowance of `n` instruction units shared by VM steps and
+  /// metered host work. A pause preserves the execution, including the inputs
+  /// of a restartable host invocation. The next run retries that invocation.
+  /// There is no guarantee of forward progress: a host function requiring
+  /// multiple instruction units may need a larger slice. Successful charges
+  /// from each attempt count toward [`Self::executed`]. Discard the execution
+  /// after a runtime error.
   pub fn run(&mut self, n: u64) -> Result<Status, String> {
-    let start = self.executed;
-    let mut executed = self.executed;
-    let outcome = self
-      .arena
-      .mutate_root(|mc, root| root.run(mc, &self.package, &self.library, start, n, &mut executed));
-    self.executed = executed;
+    let outcome = self.arena.mutate_root(|mc, root| {
+      root.instructions.remaining.set(Some(n));
+      let result = root.run(mc, &self.package, &self.library);
+      root.instructions.remaining.set(None);
+      result
+    });
     // Run a bit of incremental collection, paced by allocation debt.
     self.arena.collect_debt();
     outcome
@@ -1198,11 +1231,9 @@ impl Execution {
   /// Convenience: run to completion with no instruction limit. Returns the
   /// final value, or errors on a runtime error.
   pub fn run_until_done(&mut self) -> Result<SLValue, String> {
-    let mut executed = self.executed;
     let result = self
       .arena
-      .mutate_root(|mc, root| root.run_until_done(mc, &self.package, &self.library, &mut executed));
-    self.executed = executed;
+      .mutate_root(|mc, root| root.run_until_done(mc, &self.package, &self.library));
     self.arena.collect_debt();
     result
   }
@@ -1210,26 +1241,22 @@ impl Execution {
   /// Run for up to `duration`, stepping until the deadline is reached or
   /// execution completes. Returns `Paused` if the deadline expired before
   /// completion, or `Done(v)` if the program completed. Errors propagate via
-  /// `Err`. The cumulative count of executed bytecodes is available on
+  /// `Err`. The cumulative instruction count is available on
   /// [`Execution::executed`] after the call returns.
   pub fn run_for_duration(&mut self, duration: Duration) -> Result<Status, String> {
     let deadline = Instant::now() + duration;
-    let mut executed = self.executed;
-    let outcome = self.arena.mutate_root(|mc, root| {
-      root.run_for_duration(mc, &self.package, &self.library, deadline, &mut executed)
-    });
-    self.executed = executed;
+    let outcome = self
+      .arena
+      .mutate_root(|mc, root| root.run_for_duration(mc, &self.package, &self.library, deadline));
     self.arena.collect_debt();
     outcome
   }
 
-  /// Execute one bytecode instruction from the current top frame.
+  /// Execute one VM step, including synchronous host work, without an instruction limit.
   pub fn step(&mut self) -> Result<(), String> {
-    let mut executed = self.executed;
     let result = self
       .arena
-      .mutate_root(|mc, root| root.step(mc, &self.package, &self.library, &mut executed));
-    self.executed = executed;
+      .mutate_root(|mc, root| root.step(mc, &self.package, &self.library));
     self.arena.collect_debt();
     result
   }
@@ -1384,22 +1411,20 @@ impl<'gc> ExecRoot<'gc> {
       .ok_or_else(|| "Return with no frame".to_string())
   }
 
-  fn push_host_frame(&mut self, callable: (u32, u32), stack_base: usize) {
+  fn push_host_frame(&mut self, callable: (u32, u32), stack_base: usize, state: HostFrame) {
     self.frames.push(Frame {
       callable,
       stack_base,
-      kind: FrameKind::Host(HostFrame {
-        awaiting_call: false,
-      }),
+      kind: FrameKind::Host(state),
     });
   }
 
-  fn current_host_frame_mut(&mut self) -> Result<&mut HostFrame, String> {
+  fn awaiting_call_mut(&mut self) -> Result<&mut bool, String> {
     match self.frames.last_mut() {
       Some(Frame {
-        kind: FrameKind::Host(frame),
+        kind: FrameKind::Host(HostFrame::Poll { awaiting_call }),
         ..
-      }) => Ok(frame),
+      }) => Ok(awaiting_call),
       Some(_) => Err("current frame is not a host frame".to_string()),
       None => Err("no current frame".to_string()),
     }
@@ -1420,20 +1445,14 @@ impl<'gc> ExecRoot<'gc> {
     }
   }
 
-  /// Run up to `n` bytecodes starting from `start` executed count. Returns
-  /// `Paused` if the budget exhausted before completion, or `Done(v)` if the
-  /// program completed. Errors propagate via `Err`.
   fn run(
     &mut self,
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    start: u64,
-    n: u64,
-    executed: &mut u64,
   ) -> Result<Status, String> {
-    while !self.is_done() && *executed - start < n {
-      self.step(mc, package, library, executed)?;
+    while !self.is_done() && self.instructions.remaining.get() != Some(0) {
+      self.step(mc, package, library)?;
     }
     if self.is_done() {
       let top = self.pop()?;
@@ -1450,10 +1469,9 @@ impl<'gc> ExecRoot<'gc> {
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    executed: &mut u64,
   ) -> Result<SLValue, String> {
     while !self.is_done() {
-      self.step(mc, package, library, executed)?;
+      self.step(mc, package, library)?;
     }
     let top = self.pop()?;
     Ok(top.to_value())
@@ -1468,10 +1486,9 @@ impl<'gc> ExecRoot<'gc> {
     package: &Package,
     library: &Library,
     deadline: Instant,
-    executed: &mut u64,
   ) -> Result<Status, String> {
     while !self.is_done() && Instant::now() < deadline {
-      self.step(mc, package, library, executed)?;
+      self.step(mc, package, library)?;
     }
     if self.is_done() {
       let top = self.pop()?;
@@ -1487,25 +1504,27 @@ impl<'gc> ExecRoot<'gc> {
     mc: &'gc Mutation<'gc>,
     package: &Package,
     library: &Library,
-    executed: &mut u64,
   ) -> Result<(), String> {
-    *executed = executed.saturating_add(1);
+    self.instructions.consume(1)?;
     // Pre-instruction check catches limits exceeded by *previous* allocations
     // (e.g. a `Push` that pushed us over). The post-instruction check below
     // catches the current instruction's allocations at the instruction that
     // made them.
     self.check_memory_limit(mc)?;
 
-    if let Some(callable_id) = {
-      let frame = self
-        .frames
-        .last()
-        .ok_or_else(|| "step with no frames".to_string())?;
-      match &frame.kind {
-        FrameKind::Host(_) => Some(frame.callable),
-        FrameKind::Function(_) => None,
-      }
-    } {
+    if let Some((callable_id, host)) = self.frames.last().and_then(|frame| match frame.kind {
+      FrameKind::Host(state) => Some((frame.callable, state)),
+      FrameKind::Function(_) => None,
+    }) {
+      let awaiting_call = match host {
+        HostFrame::RetryCall { arity } => {
+          self.frames.pop();
+          self.call_fixed(mc, package, library, callable_id.0, callable_id.1, arity)?;
+          self.check_memory_limit(mc)?;
+          return Ok(());
+        }
+        HostFrame::Poll { awaiting_call } => awaiting_call,
+      };
       let module = package
         .get_module(callable_id.0)
         .ok_or_else(|| format!("Module not found: {}", callable_id.0))?;
@@ -1522,34 +1541,30 @@ impl<'gc> ExecRoot<'gc> {
       let builtin = library
         .lookup_builtin(&module.name, func_name)
         .ok_or_else(|| format!("No builtin {}::{}", module.name, func_name))?;
-      let pending_result = {
-        let awaiting_call = match self.frames.last() {
-          Some(Frame {
-            kind: FrameKind::Host(host),
-            ..
-          }) => host.awaiting_call,
-          Some(_) => return Err("host dispatch found a function frame".to_string()),
-          None => return Err("host dispatch with no frame".to_string()),
-        };
-        if awaiting_call {
-          let result = self.pop()?;
-          self.current_host_frame_mut()?.awaiting_call = false;
-          Some(result)
-        } else {
-          None
+      let pending_result = if awaiting_call {
+        let result = self.pop()?;
+        *self.awaiting_call_mut()? = false;
+        Some(result)
+      } else {
+        None
+      };
+      let mut ctx = HostCtx::new(self, mc, package, library);
+      let poll_frame_count = ctx.root.frames.len();
+      let result = builtin.resume(&mut ctx, pending_result);
+      match ctx.finish_attempt(result)? {
+        Some(HostPoll::Ready(value)) => {
+          if self.frames.len() != poll_frame_count || *self.awaiting_call_mut()? {
+            return Err("host poll must return Pending after scheduling a callback".into());
+          }
+          self.complete_host_frame(value)?;
         }
-      };
-      let poll = {
-        let mut ctx = HostCtx {
-          root: self,
-          mc,
-          package,
-          library,
-        };
-        builtin.resume(&mut ctx, pending_result)?
-      };
-      if let HostPoll::Ready(value) = poll {
-        self.complete_host_frame(value)?;
+        Some(HostPoll::Pending) => {}
+        None => {
+          if let Some(value) = pending_result {
+            self.stack.push(value);
+            *self.awaiting_call_mut()? = true;
+          }
+        }
       }
       self.check_memory_limit(mc)?;
       return Ok(());
@@ -2055,13 +2070,19 @@ impl<'gc> ExecRoot<'gc> {
           args.push(self.pop()?);
         }
         args.reverse();
-        let mut ctx = HostCtx {
-          root: self,
-          mc,
-          package,
-          library,
-        };
-        builtin.call(&mut ctx, (mod_index, func_index), &args)?;
+        let mut ctx = HostCtx::new(self, mc, package, library);
+        let result = builtin.call(&mut ctx, (mod_index, func_index), &args);
+        if ctx.finish_attempt(result)?.is_none() {
+          let stack_base = self.stack.len();
+          for arg in args {
+            self.stack.push(arg);
+          }
+          self.push_host_frame(
+            (mod_index, func_index),
+            stack_base,
+            HostFrame::RetryCall { arity },
+          );
+        }
       }
     }
     Ok(())
@@ -2318,6 +2339,9 @@ impl<'a, 'gc> Args<'a, 'gc> {
 /// allocation. The memory limit cannot account for allocations a host
 /// function deliberately hides from this context.
 pub struct HostCtx<'gc, 'call> {
+  stack_changed: bool,
+  decoded_memory: RefCell<MemoryReservation>,
+  encoding_depth_left: usize,
   root: &'call mut ExecRoot<'gc>,
   mc: &'gc Mutation<'gc>,
   package: &'call Package,
@@ -2325,6 +2349,84 @@ pub struct HostCtx<'gc, 'call> {
 }
 
 impl<'gc, 'call> HostCtx<'gc, 'call> {
+  fn new(
+    root: &'call mut ExecRoot<'gc>,
+    mc: &'gc Mutation<'gc>,
+    package: &'call Package,
+    library: &'call Library,
+  ) -> Self {
+    let decoded_memory = RefCell::new(MemoryReservation {
+      tracker: root.tracker.clone(),
+      bytes: 0,
+    });
+    Self {
+      root,
+      mc,
+      package,
+      library,
+      stack_changed: false,
+      decoded_memory,
+      encoding_depth_left: <() as crate::SafelispValue>::DEFAULT_FROM_VALUE_DEPTH,
+    }
+  }
+
+  /// A failed reservation yields the unused portion of this run without
+  /// counting it as work. The caller roots the inputs for the next attempt.
+  fn finish_attempt<T>(&self, result: Result<T, HostError>) -> Result<Option<T>, String> {
+    match result {
+      Ok(value) => Ok(Some(value)),
+      Err(HostError::Runtime(message)) => Err(message),
+      Err(HostError::OutOfInstructions) if self.stack_changed => Err(
+        "cannot retry a host operation after changing the VM stack or scheduling a callback".into(),
+      ),
+      Err(HostError::OutOfInstructions) if self.root.instructions.remaining.get().is_none() => {
+        Err("host requested an instruction pause outside a bounded run".into())
+      }
+      Err(HostError::OutOfInstructions) => {
+        self.root.instructions.remaining.set(Some(0));
+        Ok(None)
+      }
+    }
+  }
+
+  /// Charge an aggregate and bound nested calls to `SafelispValue::to_value`.
+  /// Used by the derive macro and list encoder across crate boundaries.
+  #[doc(hidden)]
+  pub fn encode_aggregate<T>(
+    &mut self,
+    encode: impl FnOnce(&mut Self) -> Result<T, HostError>,
+  ) -> Result<T, HostError> {
+    self.consume_instructions(1)?;
+    self.encoding_depth_left = self
+      .encoding_depth_left
+      .checked_sub(1)
+      .ok_or("conversion depth limit exceeded")?;
+    let result = encode(self);
+    self.encoding_depth_left += 1;
+    result
+  }
+
+  /// Typed conversions return ordinary owned Rust values. Keep their backing
+  /// storage charged together until this handler returns, including nested
+  /// fields and earlier arguments that are still live during conversion.
+  pub(crate) fn retain_decoded_memory(&self, mut reservation: MemoryReservation) {
+    let mut total = self.decoded_memory.borrow_mut();
+    debug_assert!(reservation.belongs_to(&total.tracker));
+    // Both guards already count toward the same checked external-byte total.
+    total.bytes += std::mem::take(&mut reservation.bytes);
+  }
+
+  /// Charge work to this execution before performing it. A successful charge
+  /// counts toward [`Execution::executed`] and the active [`Execution::run`]
+  /// allowance. An unaffordable charge returns an error and consumes no units.
+  /// Propagate [`HostError::OutOfInstructions`] from a restartable handler
+  /// before committing effects to pause the run. Converting it to a string
+  /// makes exhaustion a terminal runtime error. Outside a bounded run,
+  /// charges still count, and duration deadlines are checked between VM steps.
+  pub fn consume_instructions(&self, n: u64) -> Result<(), HostError> {
+    self.root.instructions.consume(n)
+  }
+
   /// The GC `Mutation` context for allocating new `Gc` pointers.
   pub fn mc(&self) -> &'gc Mutation<'gc> {
     self.mc
@@ -2492,16 +2594,24 @@ impl<'gc, 'call> HostCtx<'gc, 'call> {
 
   /// Push a value onto the execution's value stack.
   pub fn push(&mut self, value: Value<'gc>) {
+    self.stack_changed = true;
     self.root.push_value(value);
   }
 
   /// Pop a value from the execution's value stack.
   pub fn pop(&mut self) -> Result<Value<'gc>, String> {
+    self.stack_changed = true;
     self.root.pop()
   }
 
   pub(crate) fn push_host_frame_at(&mut self, callable: (u32, u32), stack_base: usize) {
-    self.root.push_host_frame(callable, stack_base);
+    self.root.push_host_frame(
+      callable,
+      stack_base,
+      HostFrame::Poll {
+        awaiting_call: false,
+      },
+    );
   }
 
   pub(crate) fn stack_len(&self) -> usize {
@@ -2537,11 +2647,12 @@ impl<'gc, 'call> HostCtx<'gc, 'call> {
     let arity =
       u16::try_from(args.len()).map_err(|_| format!("too many call arguments: {}", args.len()))?;
     {
-      let frame = self.root.current_host_frame_mut()?;
-      if frame.awaiting_call {
+      let awaiting = self.root.awaiting_call_mut()?;
+      if *awaiting {
         return Err("host frame already has a pending call".to_string());
       }
-      frame.awaiting_call = true;
+      *awaiting = true;
+      self.stack_changed = true;
     }
     for arg in args {
       self.root.stack.push(*arg);

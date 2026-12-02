@@ -25,7 +25,7 @@ mod types;
 
 pub use builtins::{
   sig, Builtin, BuiltinSignature, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec,
-  CustomVariantSpec, Library, Trait,
+  CustomVariantSpec, HostError, Library, Trait,
 };
 pub use compiler::{
   compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,
@@ -41,3 +41,6 @@ pub use types::{QualifiedTypeName, SafelispType, SafelispValue, Signature};
 // `use safelisp::SafelispValue;` brings both into scope.
 #[cfg(feature = "derive")]
 pub use safelisp_derive::SafelispValue;
+
+#[cfg(feature = "derive")]
+pub use safelisp_derive::builtin;

@@ -5,7 +5,7 @@ use gc_arena::{Gc, RefLock};
 use crate::interpreter::{CellContents, HostCtx, HostPoll, MemoryReservation, SLVal, Value};
 use crate::types::Signature;
 
-use super::{sig, Builtin, Library, Trait};
+use super::{sig, Builtin, HostError, Library, Trait};
 
 /// Construct the standard builtin library.
 pub fn library() -> Library {
@@ -316,7 +316,7 @@ fn iteration_start<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   op: &'static str,
   args: &[Value<'gc>],
-) -> Result<(), String> {
+) -> Result<(), HostError> {
   ctx.args(op, args).list(0)?;
   let (list, func) = (args[0], args[1]);
   let results = ctx.empty_list();
@@ -399,14 +399,17 @@ fn iteration_item<'gc>(
     .map(Some)
 }
 
-fn map_start<'gc, 'call>(ctx: &mut HostCtx<'gc, 'call>, args: &[Value<'gc>]) -> Result<(), String> {
+fn map_start<'gc, 'call>(
+  ctx: &mut HostCtx<'gc, 'call>,
+  args: &[Value<'gc>],
+) -> Result<(), HostError> {
   iteration_start(ctx, "std::map", args)
 }
 
 fn map_resume<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   pending_result: Option<Value<'gc>>,
-) -> Result<HostPoll<'gc>, String> {
+) -> Result<HostPoll<'gc>, HostError> {
   if let Some(callback_result) = pending_result {
     let (source_list, func, index, results) = pop_iteration_state(ctx, "std::map")?;
     let next_index = index
@@ -431,14 +434,14 @@ fn map_resume<'gc, 'call>(
 fn filter_start<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<(), String> {
+) -> Result<(), HostError> {
   iteration_start(ctx, "std::filter", args)
 }
 
 fn filter_resume<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   pending_result: Option<Value<'gc>>,
-) -> Result<HostPoll<'gc>, String> {
+) -> Result<HostPoll<'gc>, HostError> {
   if let Some(callback_result) = pending_result {
     let (source_list, func, index, results) = pop_iteration_state(ctx, "std::filter")?;
     let keep = callback_result
@@ -472,86 +475,90 @@ fn filter_resume<'gc, 'call>(
   }
 }
 
-fn add<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn add<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   if let (Ok(x), Ok(y)) = (a.as_int(), b.as_int()) {
     x.checked_add(y)
       .map(Value::Int)
-      .ok_or_else(|| format!("+: integer overflow adding {x} and {y}"))
+      .ok_or_else(|| format!("+: integer overflow adding {x} and {y}").into())
   } else if let (Ok(x), Ok(y)) = (a.as_float(), b.as_float()) {
     Ok(Value::Float(x + y))
   } else {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "Couldn't add {} and {}",
       a.type_name(),
       b.type_name()
-    ))
+    )))
   }
 }
 
-fn subtract<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn subtract<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   if let (Ok(x), Ok(y)) = (a.as_int(), b.as_int()) {
     // `a` is the left operand, `b` is the right operand: left - right.
     x.checked_sub(y)
       .map(Value::Int)
-      .ok_or_else(|| format!("-: integer underflow subtracting {y} from {x}"))
+      .ok_or_else(|| format!("-: integer underflow subtracting {y} from {x}").into())
   } else if let (Ok(x), Ok(y)) = (a.as_float(), b.as_float()) {
     Ok(Value::Float(x - y))
   } else {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "Couldn't sub {} and {}",
       a.type_name(),
       b.type_name()
-    ))
+    )))
   }
 }
 
-fn multiply<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn multiply<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   if let (Ok(x), Ok(y)) = (a.as_int(), b.as_int()) {
     x.checked_mul(y)
       .map(Value::Int)
-      .ok_or_else(|| format!("*: integer overflow multiplying {x} by {y}"))
+      .ok_or_else(|| format!("*: integer overflow multiplying {x} by {y}").into())
   } else if let (Ok(x), Ok(y)) = (a.as_float(), b.as_float()) {
     Ok(Value::Float(x * y))
   } else {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "Couldn't mul {} and {}",
       a.type_name(),
       b.type_name()
-    ))
+    )))
   }
 }
 
-fn divide<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn divide<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   if let (Ok(x), Ok(y)) = (a.as_int(), b.as_int()) {
     if y == 0 {
-      return Err(format!("/: integer division by zero dividing {x} by {y}"));
+      return Err(HostError::Runtime(format!(
+        "/: integer division by zero dividing {x} by {y}"
+      )));
     }
     x.checked_div(y)
       .map(Value::Int)
-      .ok_or_else(|| format!("/: integer overflow dividing {x} by {y}"))
+      .ok_or_else(|| format!("/: integer overflow dividing {x} by {y}").into())
   } else if let (Ok(x), Ok(y)) = (a.as_float(), b.as_float()) {
     if y == 0.0 {
-      return Err(format!("/: float division by zero dividing {x} by {y}"));
+      return Err(HostError::Runtime(format!(
+        "/: float division by zero dividing {x} by {y}"
+      )));
     }
     Ok(Value::Float(x / y))
   } else {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "Couldn't div {} and {}",
       a.type_name(),
       b.type_name()
-    ))
+    )))
   }
 }
 
-fn equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(a == b))
 }
 
-fn not_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn not_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(a != b))
 }
 
-fn not<'gc>(value: Value<'gc>) -> Result<Value<'gc>, String> {
+fn not<'gc>(value: Value<'gc>) -> Result<Value<'gc>, HostError> {
   let value = value.as_bool().map_err(|e| format!("std::not: {e}"))?;
   Ok(Value::Bool(!value))
 }
@@ -560,7 +567,7 @@ fn not<'gc>(value: Value<'gc>) -> Result<Value<'gc>, String> {
 /// compare with ints, floats with floats, and strings with strings; any other
 /// pairing (including mixed numeric kinds) is a runtime type error. `op`
 /// labels the operation for error messages.
-fn compare<'gc>(a: Value<'gc>, b: Value<'gc>, op: &str) -> Result<::std::cmp::Ordering, String> {
+fn compare<'gc>(a: Value<'gc>, b: Value<'gc>, op: &str) -> Result<::std::cmp::Ordering, HostError> {
   if let (Ok(x), Ok(y)) = (a.as_int(), b.as_int()) {
     Ok(x.cmp(&y))
   } else if let (Ok(x), Ok(y)) = (a.as_float(), b.as_float()) {
@@ -568,33 +575,33 @@ fn compare<'gc>(a: Value<'gc>, b: Value<'gc>, op: &str) -> Result<::std::cmp::Or
   } else if let (Ok(x), Ok(y)) = (a.as_string(), b.as_string()) {
     Ok(x.cmp(y))
   } else {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "Couldn't {op} {} and {}",
       a.type_name(),
       b.type_name()
-    ))
+    )))
   }
 }
 
-fn less_than<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn less_than<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(
     compare(a, b, "compare")? == ::std::cmp::Ordering::Less,
   ))
 }
 
-fn greater_than<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn greater_than<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(
     compare(a, b, "compare")? == ::std::cmp::Ordering::Greater,
   ))
 }
 
-fn less_or_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn less_or_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(
     compare(a, b, "compare")? != ::std::cmp::Ordering::Greater,
   ))
 }
 
-fn greater_or_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, String> {
+fn greater_or_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
   Ok(Value::Bool(
     compare(a, b, "compare")? != ::std::cmp::Ordering::Less,
   ))
@@ -603,7 +610,7 @@ fn greater_or_equal<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, Str
 fn concat<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<SLVal<'gc>, String> {
+) -> Result<SLVal<'gc>, HostError> {
   let (a, b) = (args[0], args[1]);
   match (a.as_string(), b.as_string()) {
     (Ok(x), Ok(y)) => {
@@ -625,11 +632,11 @@ fn concat<'gc, 'call>(
         let _reservation = reserve_value_slots(ctx, len, "concat")?;
         Ok(SLVal::List(x.concat(ctx.mc(), y)))
       }
-      _ => Err(format!(
+      _ => Err(HostError::Runtime(format!(
         "Couldn't concat {} and {}",
         a.type_name(),
         b.type_name()
-      )),
+      ))),
     },
   }
 }
@@ -637,14 +644,14 @@ fn concat<'gc, 'call>(
 fn list<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<SLVal<'gc>, String> {
+) -> Result<SLVal<'gc>, HostError> {
   Ok(SLVal::List(ctx.list_from_iter(args.iter().copied())?))
 }
 
 fn cell<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let contents = CellContents::new(args[0]);
   Ok(Value::Cell(Gc::new(ctx.mc(), RefLock::new(contents))))
 }
@@ -652,7 +659,7 @@ fn cell<'gc, 'call>(
 fn get<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let cell = ctx.args("std::get", args).cell(0)?;
   Ok(cell.borrow().value)
 }
@@ -660,7 +667,7 @@ fn get<'gc, 'call>(
 fn set<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("std::set!", args);
   let cell = a.cell(0)?;
   let value = a.value(1)?;
@@ -668,7 +675,7 @@ fn set<'gc, 'call>(
   Ok(Value::Void)
 }
 
-fn len<'gc>(value: Value<'gc>) -> Result<Value<'gc>, String> {
+fn len<'gc>(value: Value<'gc>) -> Result<Value<'gc>, HostError> {
   let items = value.as_list().map_err(|e| format!("len: {e}"))?;
   Ok(Value::Int(items.len() as i64))
 }
@@ -676,51 +683,51 @@ fn len<'gc>(value: Value<'gc>) -> Result<Value<'gc>, String> {
 fn idx<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("std::idx", args);
   let items = a.list(0)?;
   let index = a.int(1)?;
   let len = items.len() as i64;
   let normalized = if index < 0 { index + len } else { index };
   if normalized < 0 || normalized >= len {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "std::idx: index {} out of range for list of length {}",
       index, len
-    ))
+    )))
   } else {
     items
       .get(normalized as usize)
-      .ok_or_else(|| "std::idx: normalized index is out of range".to_string())
+      .ok_or_else(|| "std::idx: normalized index is out of range".into())
   }
 }
 
 fn remove_idx<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let a = ctx.args("std::remove-idx", args);
   let items = a.list(0)?;
   let index = a.int(1)?;
   let len = items.len() as i64;
   let normalized = if index < 0 { index + len } else { index };
   if normalized < 0 || normalized >= len {
-    Err(format!(
+    Err(HostError::Runtime(format!(
       "std::remove-idx: index {} out of range for list of length {}",
       index, len
-    ))
+    )))
   } else {
     let r = items
       .remove(ctx.mc(), normalized as usize)
       .ok_or_else(|| "std::remove-idx: normalized index is out of range".to_string())?;
     let new_list = ctx.alloc_heap(SLVal::List(r.1));
-    ctx.alloc_tuple(vec![r.0, new_list])
+    ctx.alloc_tuple(vec![r.0, new_list]).map_err(Into::into)
   }
 }
 
 fn push<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<SLVal<'gc>, String> {
+) -> Result<SLVal<'gc>, HostError> {
   let a = ctx.args("std::push", args);
   let items = a.list(0)?;
   let value = a.value(1)?;
@@ -735,7 +742,7 @@ fn push<'gc, 'call>(
 fn range<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<SLVal<'gc>, String> {
+) -> Result<SLVal<'gc>, HostError> {
   let a = ctx.args("std::range", args);
   let start = a.int(0)?;
   let stop = a.int(1)?;
@@ -750,7 +757,7 @@ fn range<'gc, 'call>(
 fn slice<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<SLVal<'gc>, String> {
+) -> Result<SLVal<'gc>, HostError> {
   let a = ctx.args("std::slice", args);
   let value = a.value(0)?;
   let start = a.int(1)?;
@@ -780,12 +787,12 @@ fn slice<'gc, 'call>(
     result.push_str(source);
     return Ok(SLVal::String(result));
   }
-  Err(format!(
+  Err(HostError::Runtime(format!(
     "std::slice: expected [List, Int, Int] or [String, Int, Int], got [{}, {}, {}]",
     args[0].type_name(),
     args[1].type_name(),
     args[2].type_name()
-  ))
+  )))
 }
 
 /// Return the UTF-8 byte offset for a character boundary. `char_index` may

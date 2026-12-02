@@ -1,14 +1,15 @@
 use safelisp::builtins::{rand, std};
 use safelisp::{
-  compile_executable_from_source, sig, Builtin, HostCtx, Interpreter, SLValue, Signature, Value,
+  compile_executable_from_source, sig, Builtin, HostCtx, HostError, Interpreter, SLValue,
+  Signature, Value,
 };
 
 fn seeded_rng<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
   args: &[Value<'gc>],
-) -> Result<Value<'gc>, String> {
+) -> Result<Value<'gc>, HostError> {
   let seed = ctx.args("host::rng", args).int(0)?;
-  rand::alloc_rng(ctx, seed)
+  rand::alloc_rng(ctx, seed).map_err(Into::into)
 }
 
 #[test]

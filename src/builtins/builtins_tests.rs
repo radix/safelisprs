@@ -86,14 +86,22 @@ fn maybe_int_library() -> Library {
         None,
         Signature::named("host", "MaybeInt"),
       ),
-      |ctx, args| ctx.alloc_enum("host", "MaybeInt", "Some", vec![args[0]]),
+      |ctx, args| {
+        ctx
+          .alloc_enum("host", "MaybeInt", "Some", vec![args[0]])
+          .map_err(Into::into)
+      },
     ))
     .with_builtin(Builtin::contextual_value(
       "host",
       "none",
       Some(0),
       sig(&[], vec![], None, Signature::named("host", "MaybeInt")),
-      |ctx, _args| ctx.alloc_enum("host", "MaybeInt", "None", vec![]),
+      |ctx, _args| {
+        ctx
+          .alloc_enum("host", "MaybeInt", "None", vec![])
+          .map_err(Into::into)
+      },
     ))
     .with_builtin(Builtin::contextual_value(
       "host",
@@ -110,7 +118,7 @@ fn maybe_int_library() -> Library {
         match (instance.variant, instance.fields.as_slice()) {
           (0, [Value::Int(value)]) => Ok(Value::Int(*value)),
           (1, []) => Ok(Value::Int(0)),
-          _ => Err("invalid host::MaybeInt value".to_string()),
+          _ => Err("invalid host::MaybeInt value".into()),
         }
       },
     ))
@@ -141,7 +149,7 @@ fn box_library() -> Library {
         let instance = ctx.args("host::unbox", args).struct_instance(0, struct_)?;
         match instance.fields.first() {
           Some(Value::Int(value)) => Ok(Value::Int(*value)),
-          _ => Err("invalid host::Box value".to_string()),
+          _ => Err("invalid host::Box value".into()),
         }
       },
     ))
@@ -318,7 +326,11 @@ fn host_allocators_reject_the_wrong_custom_type_kind() {
         None,
         Signature::named("host", "MaybeInt"),
       ),
-      |ctx, args| ctx.alloc_struct("host", "MaybeInt", vec![args[0]]),
+      |ctx, args| {
+        ctx
+          .alloc_struct("host", "MaybeInt", vec![args[0]])
+          .map_err(Into::into)
+      },
     ))
     .with_type(CustomTypeSpec::struct_(
       "host",
@@ -335,7 +347,11 @@ fn host_allocators_reject_the_wrong_custom_type_kind() {
         None,
         Signature::named("host", "Box"),
       ),
-      |ctx, args| ctx.alloc_enum("host", "Box", "Box", vec![args[0]]),
+      |ctx, args| {
+        ctx
+          .alloc_enum("host", "Box", "Box", vec![args[0]])
+          .map_err(Into::into)
+      },
     ));
   let package = compile_executable_from_source(
     "[fn main [] ->host::MaybeInt [host::bad 42]]",
@@ -408,7 +424,11 @@ fn libraries_can_be_composed_with_custom_types() {
         None,
         Signature::named("box", "Box"),
       ),
-      |ctx, args| ctx.alloc_struct("box", "Box", vec![args[0]]),
+      |ctx, args| {
+        ctx
+          .alloc_struct("box", "Box", vec![args[0]])
+          .map_err(Into::into)
+      },
     ))
     .with_builtin(Builtin::contextual_value(
       "box",
@@ -465,7 +485,11 @@ fn custom_types_are_distinct_across_modules() {
         None,
         Signature::named("right", "Box"),
       ),
-      |ctx, args| ctx.alloc_struct("right", "Box", vec![args[0]]),
+      |ctx, args| {
+        ctx
+          .alloc_struct("right", "Box", vec![args[0]])
+          .map_err(Into::into)
+      },
     ))
     .with_builtin(Builtin::contextual_value(
       "left",
@@ -528,7 +552,11 @@ fn bare_custom_type_annotations_must_be_unambiguous() {
       None,
       Signature::named("left", "Box"),
     ),
-    |ctx, args| ctx.alloc_struct("left", "Box", vec![args[0]]),
+    |ctx, args| {
+      ctx
+        .alloc_struct("left", "Box", vec![args[0]])
+        .map_err(Into::into)
+    },
   ));
   compile_executable_from_source(
     "[fn main [] -> left::Box [left::box 1]]",
@@ -799,7 +827,7 @@ fn host_builtins_can_construct_rng_values() {
     ),
     |ctx, args| {
       let seed = ctx.args("host::rng", args).int(0)?;
-      super::rand::alloc_rng(ctx, seed)
+      super::rand::alloc_rng(ctx, seed).map_err(Into::into)
     },
   ));
   let package = compile_executable_from_source(
@@ -1155,7 +1183,9 @@ fn host_builtins_can_receive_and_return_tuples() {
           .as_int()
           .map_err(|_| "expected Int as first tuple element".to_string())?;
         // Reorder the elements: String first, Int second.
-        ctx.alloc_tuple(vec![elements[1], Value::Int(n)])
+        ctx
+          .alloc_tuple(vec![elements[1], Value::Int(n)])
+          .map_err(Into::into)
       },
     ))
     .with_builtin(Builtin::contextual_value(

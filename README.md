@@ -14,27 +14,18 @@ custom host builtins, then you can compile source to bytecode and execute the
 bytecode.
 
 ```rust
-use safelisp::{
-  compile_executable_from_source, Builtin, Interpreter, Library, SLValue, Signature, Status, Value,
-  sig,
-};
+use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, SLValue};
+
+#[builtin(module = "host")]
+fn square(n: i64) -> Result<i64, HostError> {
+  n.checked_mul(n).ok_or_else(|| "square overflow".into())
+}
 
 let source = r#"
 fn main [] -> Int
   [host::square 12]
 "#;
-
-let library = Library::default().with_builtin(Builtin::unary(
-  "host",
-  "square",
-  sig(&[], vec![Signature::Int], None, Signature::Int),
-  |value| match value {
-    Value::Int(n) => Ok(Value::Int(n * n)),
-    // type-checking prevents this path from being taken
-    other => Err(format!("square expected Int, got {}", other.type_name())),
-  },
-));
-
+let library = Library::default().with_builtin(square());
 let package = compile_executable_from_source(source, ("main", "main"), &library)?;
 let interpreter = Interpreter::with_library(package, library);
 let mut execution = interpreter.call_main()?;
@@ -44,9 +35,12 @@ assert_eq!(execution.run_until_done()?, SLValue::Int(144));
 
 ### Instruction Count Limits
 
-`Execution::run(n)` executes at most `n` bytecode instructions. If the program
-does not finish within that budget, it returns `Status::Paused`; the same
-execution can be resumed later with another call to `run`.
+`Execution::run(budget)` executes at most `budget` Safelisp bytecode instructions.
+Builtin host functions share that budget when they call `consume_instructions`
+to account for their work.
+
+When the interpreter reaches the limit between instructions or in restartable
+host work, it returns `Status::Paused`. Resume it with another call to `run`.
 
 ```rust
 let source = r#"
@@ -447,7 +441,7 @@ let library = Library::default()
         "clamp-min expected [Int, Int], got [{}, {}]",
         value.type_name(),
         minimum.type_name(),
-      )),
+      ).into()),
     },
   ));
 ```
@@ -557,7 +551,7 @@ let back: Dice = Dice::from_value_with_depth(ctx, value, 16)?;
 ## Features
 
 Security:
-- instruction limit: Run N instructions and then pause. Execution is resumable.
+- Instruction limit: Run up to N instructions and then pause. Resuming within a Rust builtin requires that work to be restartable.
 - time limit: Run until a duration is met.
 - memory limit: Limit bytes of memory usage. This is tracked internally, not using OS metrics.
 

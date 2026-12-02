@@ -10,6 +10,107 @@ use syn::{
   parse_macro_input, Attribute, Data, DeriveInput, Expr, ExprLit, Fields, Ident, Lit, Meta, Type,
 };
 
+mod builtin;
+
+/// The `#[builtin]` macro is a convenient way to define host functions.
+///
+/// The wrapped function can accept arguments that implement `SafelispValue` and
+/// return a `Result<T, HostError>` when `T` implements `SafelispValue`.
+///
+/// # Register a typed builtin
+///
+/// The macro replaces the function with a factory for a `Builtin`. Call the
+/// factory and pass its result to `Library::with_builtin`. Here Rust's
+/// `i64` and `bool` give `math::even` the script signature `Int -> Bool`.
+///
+/// ```rust
+/// use safelisp::{builtin, HostError, Library};
+///
+/// #[builtin(module = "math")]
+/// fn even(n: i64) -> Result<bool, HostError> {
+///   Ok(n % 2 == 0)
+/// }
+///
+/// let library = Library::default().with_builtin(even());
+/// ```
+///
+/// # Set a script name and capture a value
+///
+/// `name` sets the name that scripts call. Mark a shared reference with
+/// `#[capture]` and pass the owned value to the Rust factory. In this example
+/// every call to `host::add-offset` uses the offset chosen at registration.
+/// The script supplies only `n`.
+///
+/// ```rust
+/// use safelisp::{builtin, HostError, Library};
+///
+/// #[builtin(module = "host", name = "add-offset")]
+/// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, HostError> {
+///   n.checked_add(*offset).ok_or_else(|| "sum exceeds Int".into())
+/// }
+///
+/// let library = Library::default().with_builtin(add_offset(2));
+/// ```
+///
+/// # Charge restartable work through the host context
+///
+/// Mark a `&HostCtx` or `&mut HostCtx` parameter with `#[context]` to
+/// receive the active execution context on each call. Like a capture, it is
+/// omitted from the script signature. Here the handler charges one unit per
+/// byte before scanning the text and updating the host's completed-scan count.
+///
+/// ```rust
+/// use std::{cell::Cell, rc::Rc};
+/// use safelisp::{
+///   builtin, compile_executable_from_source, HostCtx, HostError, Interpreter, Library,
+///   SLValue, Status,
+/// };
+///
+/// #[builtin(module = "text", restartable)]
+/// fn digits(
+///   #[context] ctx: &HostCtx<'_, '_>,
+///   #[capture] scans: &Rc<Cell<usize>>,
+///   text: String,
+/// ) -> Result<i64, HostError> {
+///   ctx.consume_instructions(text.len() as u64)?;
+///   let count = text.bytes().filter(u8::is_ascii_digit).count();
+///   scans.set(scans.get() + 1);
+///   Ok(count as i64)
+/// }
+///
+/// let scans = Rc::new(Cell::new(0));
+/// let library = Library::default().with_builtin(digits(Rc::clone(&scans)));
+/// let source = r#"fn main [] -> Int
+///   [text::digits "A1B2C3D4"]"#;
+/// let package = compile_executable_from_source(source, ("main", "main"), &library)?;
+/// let mut execution = Interpreter::with_library(package, library).call_main()?;
+/// assert_eq!(execution.run(16)?, Status::Paused);
+/// assert_eq!(execution.run(16)?, Status::Paused);
+/// assert_eq!(scans.get(), 0);
+/// assert_eq!(execution.run(64)?, Status::Done(SLValue::Int(4)));
+/// assert_eq!(scans.get(), 1);
+/// # Ok::<(), String>(())
+/// ```
+///
+/// With `restartable`, propagating `HostError::OutOfInstructions` from
+/// `consume_instructions` pauses the interpreter. The next call to `run`
+/// calls your builtin again with the same arguments. A small budget can pause
+/// it at the same point each time, so `run(n)` does not guarantee progress.
+///
+/// A restartable builtin can have side effects. Charge the work before
+/// writing to a file or updating a counter so retries cannot repeat the effect.
+/// Other handler errors and errors encoding the return value end the execution.
+#[proc_macro_attribute]
+pub fn builtin(
+  attr: proc_macro::TokenStream,
+  item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+  let function = parse_macro_input!(item as syn::ItemFn);
+  builtin::expand(attr.into(), function)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
 /// Derive `SafelispValue` and `SafelispType` for a Rust struct or enum.
 ///
 /// The type must be non-generic and carry a `#[safelisp(module = "name")]`
@@ -192,7 +293,11 @@ fn to_value_vec(fields: &[Field], bindings: &[Ident]) -> TokenStream {
     let ty = &f.ty;
     quote! { <#ty as ::safelisp::SafelispValue>::to_value(#b, ctx)? }
   });
-  quote! { vec![#(#exprs),*] }
+  let count = fields.len();
+  quote! {{
+    let _reservation = ctx.reserve_memory(::std::mem::size_of::<[::safelisp::Value; #count]>())?;
+    vec![#(#exprs),*]
+  }}
 }
 
 /// Statements that decode each positional field into a local `f{i}`:
@@ -307,25 +412,26 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
       fn to_value<'gc>(
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
-      ) -> Result<::safelisp::Value<'gc>, String> {
-        match self {
+      ) -> Result<::safelisp::Value<'gc>, ::safelisp::HostError> {
+        ctx.encode_aggregate(|ctx| match self {
           #pattern => {
             let __fields = #to_vec;
-            ctx.alloc_struct(#module, stringify!(#name), __fields)
+            Ok(ctx.alloc_struct(#module, stringify!(#name), __fields)?)
           }
-        }
+        })
       }
       fn from_value_with_depth<'gc>(
         ctx: &::safelisp::HostCtx<'gc, '_>,
         value: ::safelisp::Value<'gc>,
         depth: usize,
-      ) -> Result<Self, String> {
+      ) -> Result<Self, ::safelisp::HostError> {
         if depth == 0 {
           return Err(format!(
             "{}::{} conversion depth limit exceeded",
             #module, stringify!(#name),
-          ));
+          ).into());
         }
+        ctx.consume_instructions(1)?;
         let instance = ctx.struct_instance(&value, #module, stringify!(#name))?;
         let fields = &instance.fields;
         #decode
@@ -360,7 +466,7 @@ fn expand_enum(
     quote! {
       #pattern => {
         let __fields = #to_vec;
-        ctx.alloc_enum(#module, stringify!(#name), stringify!(#vname), __fields)
+        Ok(ctx.alloc_enum(#module, stringify!(#name), stringify!(#vname), __fields)?)
       }
     }
   });
@@ -396,27 +502,28 @@ fn expand_enum(
       fn to_value<'gc>(
         &self,
         ctx: &mut ::safelisp::HostCtx<'gc, '_>,
-      ) -> Result<::safelisp::Value<'gc>, String> {
-        match self {
+      ) -> Result<::safelisp::Value<'gc>, ::safelisp::HostError> {
+        ctx.encode_aggregate(|ctx| match self {
           #(#to_arms)*
-        }
+        })
       }
       fn from_value_with_depth<'gc>(
         ctx: &::safelisp::HostCtx<'gc, '_>,
         value: ::safelisp::Value<'gc>,
         depth: usize,
-      ) -> Result<Self, String> {
+      ) -> Result<Self, ::safelisp::HostError> {
         if depth == 0 {
           return Err(format!(
             "{}::{} conversion depth limit exceeded",
             #module, stringify!(#name),
-          ));
+          ).into());
         }
+        ctx.consume_instructions(1)?;
         let instance = ctx.enum_instance(&value, #module, stringify!(#name))?;
         let fields = &instance.fields;
         match instance.variant {
           #(#from_arms)*
-          n => Err(format!("invalid {}::{} variant index {}", #module, stringify!(#name), n)),
+          n => Err(format!("invalid {}::{} variant index {}", #module, stringify!(#name), n).into()),
         }
       }
     }
