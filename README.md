@@ -14,24 +14,57 @@ custom host builtins, then you can compile source to bytecode and execute the
 bytecode.
 
 ```rust
-use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, SLValue};
+use std::{cell::Cell, rc::Rc};
+use safelisp::{compile_executable_from_source, Capture, HostError, Interpreter, Library, SLValue};
 
-#[builtin(module = "host")]
-fn square(n: i64) -> Result<i64, HostError> {
-  n.checked_mul(n).ok_or_else(|| "square overflow".into())
+struct Actor { hp: Cell<i64> }
+
+fn damage(actor: Capture<Actor>, amount: i64) -> Result<(), HostError> {
+  if amount < 0 { return Err("negative damage".into()); }
+  actor.hp.set(actor.hp.get() - amount);
+  Ok(())
 }
 
-let source = r#"
-fn main [] -> Int
-  [host::square 12]
-"#;
-let library = Library::default().with_builtin(square());
+let library = Library::default().with_builtin(("game", "damage", damage));
+let source = "fn main [] -> Void\n  [game::damage 3]";
 let package = compile_executable_from_source(source, ("main", "main"), &library)?;
-let interpreter = Interpreter::with_library(package, library);
-let mut execution = interpreter.call_main()?;
 
-assert_eq!(execution.run_until_done()?, SLValue::Int(144));
+let mut interpreter = Interpreter::with_library(package, library);
+let actor = Rc::new(Actor { hp: Cell::new(10) });
+interpreter.set_shared_capture(actor.clone());
+assert_eq!(interpreter.call_main()?.run_until_done()?, SLValue::Void);
+assert_eq!(actor.hp.get(), 7);
 ```
+
+The compiler sees `game::damage(Int) -> Void`. Use `set_capture(value)` to give the
+interpreter ownership, or `set_shared_capture(rc)` to share a value with the host.
+An execution snapshots the bindings when it starts. Replacing a binding affects
+future executions. Mutations through a shared handle are visible to its other owners.
+
+### Inferred host functions
+
+Register an ordinary Rust function or a typed closure with `.with_builtin((module, name, handler))`.
+The separate module and name support script spellings such as `apply-condition` and
+owned names such as `format!("item-{field}")`. A closure can close over a field index
+at registration and take a `Capture<T>` parameter to read the current item's data.
+This registration works with the crate's `derive` feature disabled.
+
+- Each `SafelispValue` argument contributes one script parameter. A `Capture<T>` in
+  any position looks up the exact Rust type, including its generic arguments, at
+  invocation. Multiple types may be injected. A missing type is a runtime error
+  before the handler runs. Use newtypes for multiple roles with the same Rust type.
+- Captures are shared `'static` values held in `Rc`. The underlying type need not
+  implement `Clone`. Use `Cell` or `RefCell` for mutation. A captured Rust value
+  belongs to the host and is outside the guest's memory budget.
+- A first `&HostCtx` or `&mut HostCtx` lets the handler charge its work or use the
+  VM. Ordinary handler errors are terminal. Register `Restartable(handler)` when
+  the handler can retry from its original arguments and charges before effects.
+  Input decoding may pause before invocation. Result encoding errors are terminal
+  because the handler may already have committed effects.
+- The prototype provides arities zero through six, counting captures and excluding
+  the optional context. The return type is `Result<T, HostError>` for an owned
+  `T: SafelispValue`. Use the raw builtin constructors for polymorphic or variadic
+  signatures, arena value handles, and callbacks that resume guest execution.
 
 ### Instruction Count Limits
 
