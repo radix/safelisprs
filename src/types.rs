@@ -152,33 +152,8 @@ impl Signature {
 /// on [`HostError::OutOfInstructions`]. Custom decoders must leave shared
 /// state untouched until they succeed.
 ///
-/// Positional (tuple) fields have no Rust name, so the derive requires an
-/// explicit Safelisp name via `#[safelisp(field = "name")]` on each one:
-///
-/// ```
-/// use safelisp::SafelispValue;
-///
-/// #[derive(SafelispValue)]
-/// #[safelisp(module = "arp")]
-/// enum Dice {
-///   Plus(
-///     #[safelisp(field = "left")] Box<Dice>,
-///     #[safelisp(field = "right")] Box<Dice>,
-///   ),
-/// }
-/// ```
-///
-/// Omitting the annotation on a positional field is a compile error:
-///
-/// ```compile_fail
-/// use safelisp::SafelispValue;
-///
-/// #[derive(SafelispValue)]
-/// #[safelisp(module = "arp")]
-/// enum Bad {
-///   V(u8),
-/// }
-/// ```
+/// The optional derive requires a `#[safelisp(field = "name")]` attribute on each
+/// positional field to give it a name in Safelisp.
 pub trait SafelispValue: Sized {
   /// The Safelisp type expression describing this Rust type.
   fn sl_signature() -> Signature;
