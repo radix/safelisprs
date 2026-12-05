@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::builtins::{CustomTypeKind, CustomTypeSpec, Library};
+use crate::builtins::{BuiltinSpec, CustomTypeKind, CustomTypeSpec, HostLibrary};
 use crate::closure::transform_closures_in_module;
 use crate::parser::{
   self, ASTKind, BindingId, Identifier, MatchPattern, ResolvedName, AST, DEFAULT_MAX_PARSE_DEPTH,
@@ -195,7 +195,7 @@ impl Package {
   fn from_modules_with_main(
     compiled_modules: CompiledModules,
     path: (&str, &str),
-    library: &Library,
+    library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
   ) -> Result<Self, String> {
     let compiled_modules = inject_builtin_specs(compiled_modules, library)?;
     let compiled_modules = inject_library_types(compiled_modules, library)?;
@@ -423,7 +423,7 @@ fn find_type(index: &ModuleIndex, module_name: &str, type_name: &str) -> Option<
 fn compile_resolved_module(
   module_name: &str,
   checked: &CheckedModule,
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
 ) -> Result<CompiledModule, String> {
   let asts = transform_closures_in_module(module_name, checked.asts())?;
   ModuleCompiler::new(module_name, &asts, checked.type_info(), library).compile(&asts)
@@ -444,7 +444,7 @@ impl<'types> ModuleCompiler<'types> {
     module_name: &str,
     asts: &[AST],
     type_info: &'types TypecheckInfo,
-    library: &Library,
+    library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
   ) -> Self {
     let mut type_indices = HashMap::new();
     let mut type_defs = vec![];
@@ -960,7 +960,7 @@ impl<'module, 'types> FunctionCompiler<'module, 'types> {
 pub fn compile_executable_from_source(
   module_source: &str,
   main: (&str, &str),
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
 ) -> Result<Package, String> {
   compile_executable_from_source_with_options(
     module_source,
@@ -978,7 +978,7 @@ pub fn compile_executable_from_source(
 pub fn compile_executable_from_source_with_options(
   module_source: &str,
   main: (&str, &str),
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
   options: &CompileOptions,
 ) -> Result<Package, String> {
   Package::from_modules_with_main(
@@ -990,14 +990,14 @@ pub fn compile_executable_from_source_with_options(
 
 fn compile_modules_from_source(
   module_source: &str,
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
   max_parse_depth: usize,
 ) -> Result<CompiledModules, String> {
   let asts = parser::read_multiple_with_depth(module_source, max_parse_depth)?;
   let module_symbols = library
-    .builtins()
-    .filter(|builtin| builtin.spec().module == "main")
-    .map(|builtin| builtin.spec().name.as_ref())
+    .builtin_specs()
+    .filter(|spec| spec.module == "main")
+    .map(|spec| spec.name.as_ref())
     .collect::<Vec<_>>();
   let asts = resolve_module_names("main", &asts, &library.prelude(), &module_symbols)?;
   let checked =
@@ -1035,7 +1035,7 @@ fn type_def_from_custom(type_: &CustomTypeSpec) -> TypeDef {
 
 fn inject_library_types(
   mut modules: CompiledModules,
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
 ) -> Result<CompiledModules, String> {
   for type_ in library.types() {
     let type_module = type_.module;
@@ -1072,10 +1072,9 @@ fn inject_library_types(
 /// [`index_modules`] so the slots are resolvable by `Call` instructions.
 fn inject_builtin_specs(
   mut modules: CompiledModules,
-  library: &Library,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
 ) -> Result<CompiledModules, String> {
-  for builtin in library.builtins() {
-    let spec = builtin.spec();
+  for spec in library.builtin_specs() {
     let module = modules
       .iter_mut()
       .find(|module| module.name == spec.module)

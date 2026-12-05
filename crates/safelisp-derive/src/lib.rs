@@ -39,17 +39,26 @@ mod builtin;
 /// `name` sets the name that scripts call. Mark a shared reference with
 /// `#[capture]` and pass the owned value to the Rust factory. In this example
 /// every call to `host::add-offset` uses the offset chosen at registration.
-/// The script supplies only `n`.
+/// The script supplies only `n`. The generated `add_offset_spec()` returns the
+/// same declaration without an offset. Register it in a `LibrarySpec` to
+/// compile before the runtime capture is available.
 ///
 /// ```rust
-/// use safelisp::{builtin, HostError, Library};
+/// use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, LibrarySpec, SLValue};
 ///
 /// #[builtin(module = "host", name = "add-offset")]
 /// fn add_offset(#[capture] offset: &i64, n: i64) -> Result<i64, HostError> {
 ///   n.checked_add(*offset).ok_or_else(|| "sum exceeds Int".into())
 /// }
 ///
+/// let declarations = LibrarySpec::default().with_builtin(add_offset_spec());
+/// let package = compile_executable_from_source(
+///   "fn main [] -> Int\n  [host::add-offset 3]", ("main", "main"), &declarations,
+/// )?;
 /// let library = Library::default().with_builtin(add_offset(2));
+/// let result = Interpreter::with_library(package, library).call_main()?.run_until_done()?;
+/// assert_eq!(result, SLValue::Int(5));
+/// # Ok::<(), String>(())
 /// ```
 ///
 /// # Charge restartable work through the host context

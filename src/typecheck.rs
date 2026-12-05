@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::builtins::{BuiltinSignature, CustomTypeKind, CustomTypeSpec, Library, Trait};
+use crate::builtins::{
+  BuiltinSignature, BuiltinSpec, CustomTypeKind, CustomTypeSpec, HostLibrary, Trait,
+};
 use crate::parser::{
   source_position, ASTKind, AstId, BindingId, Enum as EnumAst, EnumVariant, Function, Identifier,
   MatchArm, MatchPattern, ResolvedName, Span, Struct as StructAst, TypeAst, TypeNameAst, AST,
@@ -270,7 +272,10 @@ impl MatchInfo {
   }
 }
 
-pub fn typecheck(asts: Vec<AST>, library: &Library) -> Result<CheckedModule, TypeError> {
+pub fn typecheck(
+  asts: Vec<AST>,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
+) -> Result<CheckedModule, TypeError> {
   let type_info = Checker::new(library)?.check(&asts)?;
   Ok(CheckedModule { asts, type_info })
 }
@@ -287,20 +292,16 @@ struct Checker {
 }
 
 impl Checker {
-  fn new(library: &Library) -> Result<Self, TypeError> {
+  fn new(library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>) -> Result<Self, TypeError> {
     let mut checker = Self::empty();
     for type_ in library.types() {
       checker.insert_custom_type(type_)?;
     }
-    for builtin in library.builtins() {
-      let scheme = checker.scheme_from_builtin(&builtin.spec().signature)?;
-      checker.schemes.insert(
-        (
-          builtin.spec().module.to_string(),
-          builtin.spec().name.to_string(),
-        ),
-        scheme,
-      );
+    for spec in library.builtin_specs() {
+      let scheme = checker.scheme_from_builtin(&spec.signature)?;
+      checker
+        .schemes
+        .insert((spec.module.to_string(), spec.name.to_string()), scheme);
     }
     Ok(checker)
   }
