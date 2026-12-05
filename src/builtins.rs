@@ -34,9 +34,9 @@ pub enum Trait {
   Slice,
 }
 
-/// The type signature of a builtin function.
+/// The declared types and generic bounds of a Safelisp function.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltinSignature {
+pub struct FunctionSignature {
   /// Generic type variables and their required trait bounds.
   pub type_vars: Vec<(String, Vec<Trait>)>,
   /// Fixed positional parameter types.
@@ -46,6 +46,9 @@ pub struct BuiltinSignature {
   /// Return type of the builtin.
   pub ret: Signature,
 }
+
+/// The function signature registered by a host builtin.
+pub type BuiltinSignature = FunctionSignature;
 
 /// A compile-time description of a builtin: which module/name it lives in and
 /// how many arguments it takes. `num_params` is `None` for variadic builtins.

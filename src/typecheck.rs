@@ -4,7 +4,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::builtins::{
-  BuiltinSignature, BuiltinSpec, CustomTypeKind, CustomTypeSpec, HostLibrary, Trait,
+  BuiltinSignature, BuiltinSpec, CustomTypeKind, CustomTypeSpec, FunctionSignature, HostLibrary,
+  Trait,
 };
 use crate::parser::{
   source_position, ASTKind, AstId, BindingId, Enum as EnumAst, EnumVariant, Function, Identifier,
@@ -140,6 +141,57 @@ struct FnScheme {
   quantified: Vec<TvRef>,
 }
 
+impl FnScheme {
+  fn signature(&self) -> FunctionSignature {
+    let type_vars = self
+      .quantified
+      .iter()
+      .map(|var| match &*var.borrow() {
+        TypeVar::Rigid { name, bounds } => (name.clone(), bounds.clone()),
+        _ => unreachable!("declared type parameters are rigid"),
+      })
+      .collect();
+    FunctionSignature {
+      type_vars,
+      params: self.params.iter().map(declared_type).collect(),
+      rest: self.rest.as_ref().map(declared_type),
+      ret: declared_type(&self.ret),
+    }
+  }
+}
+
+// Top-level schemes contain only annotations and their rigid type parameters.
+fn declared_type(ty: &Type) -> Signature {
+  match ty {
+    Type::Int => Signature::Int,
+    Type::Float => Signature::Float,
+    Type::String => Signature::String,
+    Type::Bool => Signature::Bool,
+    Type::Void => Signature::Void,
+    Type::Struct(name) | Type::Enum(name) => Signature::Named(name.clone()),
+    Type::Cell(item) => Signature::cell(declared_type(item)),
+    Type::List(item) => Signature::list(declared_type(item)),
+    Type::Tuple(items) => Signature::tuple(items.iter().map(declared_type).collect()),
+    Type::Fn { params, rest, ret } => {
+      let params = params.iter().map(declared_type).collect();
+      let ret = declared_type(ret);
+      match rest {
+        Some(rest) => Signature::VariadicFn {
+          params,
+          rest: Box::new(declared_type(rest)),
+          ret: Box::new(ret),
+        },
+        None => Signature::function(params, ret),
+      }
+    }
+    Type::Var(var) => match &*var.borrow() {
+      TypeVar::Rigid { name, .. } => Signature::var(name),
+      _ => unreachable!("inference variables do not occur in a declared signature"),
+    },
+    Type::Diverges => unreachable!("divergence is an expression type"),
+  }
+}
+
 #[derive(Clone)]
 enum Binding {
   Mono(Type),
@@ -192,6 +244,7 @@ impl ConstructionInfo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypecheckInfo {
+  pub(crate) signatures: HashMap<String, HashMap<String, FunctionSignature>>,
   field_accesses: HashMap<AstId, FieldAccessInfo>,
   matches: HashMap<AstId, MatchInfo>,
   constructions: HashMap<AstId, ConstructionInfo>,
@@ -229,6 +282,10 @@ pub enum MatchArmInfo {
 impl CheckedModule {
   pub fn asts(&self) -> &[AST] {
     &self.asts
+  }
+
+  pub(crate) fn into_type_info(self) -> TypecheckInfo {
+    self.type_info
   }
 
   pub fn type_info(&self) -> &TypecheckInfo {
@@ -433,7 +490,15 @@ impl Checker {
           })?;
       }
     }
+    let mut signatures = HashMap::<_, HashMap<_, _>>::new();
+    for ((module, name), scheme) in self.schemes {
+      signatures
+        .entry(module)
+        .or_default()
+        .insert(name, scheme.signature());
+    }
     Ok(TypecheckInfo {
+      signatures,
       field_accesses: self.field_accesses,
       matches: self.matches,
       constructions: self.constructions,
@@ -1964,6 +2029,11 @@ fn type_ast_from_signature(ty: &Signature) -> TypeAst {
       None,
       Box::new(type_ast_from_signature(ret)),
     ),
+    Signature::VariadicFn { params, rest, ret } => TypeAst::Fn(
+      params.iter().map(type_ast_from_signature).collect(),
+      Some(Box::new(type_ast_from_signature(rest))),
+      Box::new(type_ast_from_signature(ret)),
+    ),
     Signature::Named(name) => TypeAst::Named(TypeNameAst::Qualified(name.clone())),
     Signature::Var(name) => TypeAst::Named(TypeNameAst::bare(name.clone())),
   }
@@ -2000,6 +2070,14 @@ fn type_from_signature(
         .collect::<Result<Vec<_>, _>>()?,
       type_from_signature(ret, vars, types)?,
     )),
+    Signature::VariadicFn { params, rest, ret } => Ok(Type::Fn {
+      params: params
+        .iter()
+        .map(|ty| type_from_signature(ty, vars, types))
+        .collect::<Result<_, _>>()?,
+      rest: Some(Box::new(type_from_signature(rest, vars, types)?)),
+      ret: Box::new(type_from_signature(ret, vars, types)?),
+    }),
     Signature::Named(type_name) => match types.get(type_name) {
       Some(UserType::Struct(_)) => Ok(Type::Struct(type_name.clone())),
       Some(UserType::Enum(_)) => Ok(Type::Enum(type_name.clone())),

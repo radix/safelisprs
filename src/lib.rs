@@ -25,11 +25,12 @@ mod types;
 
 pub use builtins::{
   sig, Builtin, BuiltinSignature, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec,
-  CustomVariantSpec, HostError, HostLibrary, Library, LibrarySpec, Trait,
+  CustomVariantSpec, FunctionSignature, HostError, HostLibrary, Library, LibrarySpec, Trait,
 };
 pub use compiler::{
-  compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,
-  Package,
+  compile_executable_from_source, compile_executable_from_source_with_options,
+  compile_program_from_source, compile_program_from_source_with_options, CompileOptions,
+  CompiledProgram, Package,
 };
 pub use interpreter::{
   Accounted, Args, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use crate::builtins::{BuiltinSpec, CustomTypeKind, CustomTypeSpec, HostLibrary};
+use crate::builtins::{
+  BuiltinSpec, CustomTypeKind, CustomTypeSpec, FunctionSignature, HostLibrary,
+};
 use crate::closure::transform_closures_in_module;
 use crate::parser::{
   self, ASTKind, BindingId, Identifier, MatchPattern, ResolvedName, AST, DEFAULT_MAX_PARSE_DEPTH,
@@ -183,6 +185,7 @@ type CompiledModules = Vec<CompiledModule>;
 pub(crate) type LinkedModule = Module<(u32, u32), (u32, u32)>;
 type LinkedModules = Vec<LinkedModule>;
 
+#[derive(Debug, Clone)]
 struct ModuleIndexEntry {
   module: u32,
   functions: HashMap<String, u32>,
@@ -191,27 +194,32 @@ struct ModuleIndexEntry {
 
 type ModuleIndex = HashMap<String, ModuleIndexEntry>;
 
-impl Package {
-  fn from_modules_with_main(
-    compiled_modules: CompiledModules,
-    path: (&str, &str),
-    library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
-  ) -> Result<Self, String> {
-    let compiled_modules = inject_builtin_specs(compiled_modules, library)?;
-    let compiled_modules = inject_library_types(compiled_modules, library)?;
-    let index = index_modules(compiled_modules.iter());
-    let linked_modules = link(&index, compiled_modules)?;
-    let main = find_function(&index, path.0, path.1);
-    if main.is_none() {
-      Err(format!("Main function {path:?} was not found!"))
-    } else {
-      Ok(Package {
-        modules: linked_modules,
-        main,
-      })
-    }
+/// Typechecked, linked code whose named functions can be inspected before choosing an entry point.
+#[derive(Debug, Clone)]
+pub struct CompiledProgram {
+  modules: LinkedModules,
+  index: ModuleIndex,
+  signatures: HashMap<String, HashMap<String, FunctionSignature>>,
+}
+
+impl CompiledProgram {
+  /// Look up a top-level source function or registered builtin by module and name.
+  pub fn function_signature(&self, path: (&str, &str)) -> Option<&FunctionSignature> {
+    self.signatures.get(path.0)?.get(path.1)
   }
 
+  /// Select the function invoked by [`crate::Interpreter::call_main`] and produce a serializable executable.
+  pub fn into_executable(self, path: (&str, &str)) -> Result<Package, String> {
+    let main = find_function(&self.index, path.0, path.1)
+      .ok_or_else(|| format!("Main function {path:?} was not found!"))?;
+    Ok(Package {
+      modules: self.modules,
+      main: Some(main),
+    })
+  }
+}
+
+impl Package {
   pub(crate) fn get_module(&self, mod_index: u32) -> Option<&LinkedModule> {
     self.modules.get(mod_index as usize)
   }
@@ -981,19 +989,36 @@ pub fn compile_executable_from_source_with_options(
   library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
   options: &CompileOptions,
 ) -> Result<Package, String> {
-  Package::from_modules_with_main(
-    compile_modules_from_source(module_source, library, options.max_parse_depth)?,
-    main,
-    library,
-  )
+  compile_program_from_source_with_options(module_source, library, options)?.into_executable(main)
 }
 
-fn compile_modules_from_source(
+/// Compile source for signature inspection and subsequent entry point selection.
+///
+/// ```
+/// use safelisp::{compile_program_from_source, Library, Signature};
+/// let program = compile_program_from_source("fn describe [] -> String\n  \"hello\"", &Library::default())?;
+/// let hook = program.function_signature(("main", "describe")).unwrap();
+/// assert!(hook.params.is_empty());
+/// assert_eq!(hook.ret, Signature::String);
+/// assert!(program.function_signature(("main", "missing")).is_none());
+/// let executable = program.into_executable(("main", "describe"))?;
+/// # Ok::<(), String>(())
+/// ```
+pub fn compile_program_from_source(
   module_source: &str,
   library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
-  max_parse_depth: usize,
-) -> Result<CompiledModules, String> {
-  let asts = parser::read_multiple_with_depth(module_source, max_parse_depth)?;
+) -> Result<CompiledProgram, String> {
+  compile_program_from_source_with_options(module_source, library, &CompileOptions::default())
+}
+
+/// Typecheck and link the whole source using the supplied parsing limits.
+/// The result is available even when the source declares no function named `main`.
+pub fn compile_program_from_source_with_options(
+  module_source: &str,
+  library: &HostLibrary<impl std::borrow::Borrow<BuiltinSpec>>,
+  options: &CompileOptions,
+) -> Result<CompiledProgram, String> {
+  let asts = parser::read_multiple_with_depth(module_source, options.max_parse_depth)?;
   let module_symbols = library
     .builtin_specs()
     .filter(|spec| spec.module == "main")
@@ -1002,7 +1027,15 @@ fn compile_modules_from_source(
   let asts = resolve_module_names("main", &asts, &library.prelude(), &module_symbols)?;
   let checked =
     crate::typecheck::typecheck(asts, library).map_err(|error| error.render(module_source))?;
-  Ok(vec![compile_resolved_module("main", &checked, library)?])
+  let module = compile_resolved_module("main", &checked, library)?;
+  let modules = inject_builtin_specs(vec![module], library)?;
+  let modules = inject_library_types(modules, library)?;
+  let index = index_modules(modules.iter());
+  Ok(CompiledProgram {
+    modules: link(&index, modules)?,
+    index,
+    signatures: checked.into_type_info().signatures,
+  })
 }
 
 fn type_def_from_custom(type_: &CustomTypeSpec) -> TypeDef {
