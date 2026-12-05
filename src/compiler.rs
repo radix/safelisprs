@@ -54,34 +54,33 @@ pub struct Package {
   pub(crate) signatures: Arc<BTreeMap<String, BTreeMap<String, FunctionSignature>>>,
 }
 
-pub(crate) type LinkedCallable = Callable<(u32, u32), (u32, u32)>;
-type CompiledCallable = Callable<(String, String), (String, String)>;
+pub(crate) type LinkedCallable = Callable<(u32, u32)>;
+type CompiledCallable = Callable<(String, String)>;
 
 /// Packages contain Callables, which can either be LinkedFunctions or
 /// Builtins. This is so the interpreter can know whether it should fall back to
 /// the library when invoking a function. Builtin doesn't need a name because
 /// it's already in the Package::functions data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Callable<CallType, StructType> {
-  Function(Function<CallType, StructType>),
+pub(crate) enum Callable<Reference> {
+  Function(Function<Reference>),
   Builtin,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Function<CallType, StructType> {
+pub(crate) struct Function<Reference> {
   pub(crate) num_params: u16,
   pub(crate) num_locals: u16,
-  pub(crate) instructions: Vec<Instruction<CallType, StructType>>,
+  pub(crate) instructions: Vec<Instruction<Reference>>,
 }
 
-/// Instructions are parameterized by the representation of function calls.
-/// During compilation, functions are referenced by name, but they are later
-/// "linked" and turned into direct offsets into the function table.
+/// Compiled instructions refer to functions and types by module and name.
+/// Linked instructions use a module index and a function or type index within that module.
 ///
 /// TODO: This Instruction type is BIG. I'm guessing that reducing its size down
 /// to, say, 64 bits would lead to some wins?
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Instruction<CallType, StructType> {
+pub(crate) enum Instruction<Reference> {
   /// loads local variable onto the stack
   LoadLocal(u16),
   /// assigns top of the stack to local variable.
@@ -92,9 +91,9 @@ pub(crate) enum Instruction<CallType, StructType> {
   PushBool(bool),
   PushVoid,
   /// Pop all declared fields and allocate a heap-backed struct instance.
-  NewStruct(StructType),
+  NewStruct(Reference),
   /// Pop all variant fields and allocate a heap-backed enum instance.
-  NewEnum(StructType, u16),
+  NewEnum(Reference, u16),
   /// Pop `n` values and allocate a heap-backed anonymous tuple instance.
   NewTuple(u16),
   /// Pop a struct or tuple value and push the field at this positional offset.
@@ -111,7 +110,7 @@ pub(crate) enum Instruction<CallType, StructType> {
   /// interpreter to pop the right number of args (and to arity-check). This is
   /// essential for variadic builtins, whose `BuiltinSpec::num_params` is
   /// `None`.
-  Call(CallType, u16),
+  Call(Reference, u16),
   /// Call a FunctionRef or a Closure at TOS. The `u16` is the number of
   /// arguments pushed at the call site (see [`Instruction::Call`]).
   CallDynamic(u16),
@@ -121,7 +120,7 @@ pub(crate) enum Instruction<CallType, StructType> {
   /// epilogue return, this discards any partially-evaluated enclosing operands.
   ReturnEarly,
   /// Push a reference to a function
-  MakeFunctionRef(CallType),
+  MakeFunctionRef(Reference),
   /// Partially apply some arguments to a function.
   /// argument: how many arguments to pop from the stack and bind to the function.
   /// TOS: a function reference
@@ -146,11 +145,11 @@ pub(crate) enum Instruction<CallType, StructType> {
   },
 }
 
-pub(crate) type LinkedFunction = Function<(u32, u32), (u32, u32)>;
-type CompiledFunction = Function<(String, String), (String, String)>;
+pub(crate) type LinkedFunction = Function<(u32, u32)>;
+type CompiledFunction = Function<(String, String)>;
 
-type LinkedInstruction = Instruction<(u32, u32), (u32, u32)>;
-type CompiledInstruction = Instruction<(String, String), (String, String)>;
+type LinkedInstruction = Instruction<(u32, u32)>;
+type CompiledInstruction = Instruction<(String, String)>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TypeDef {
@@ -172,15 +171,15 @@ pub(crate) struct ConstructorDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Module<CallType, StructType> {
+pub(crate) struct Module<Reference> {
   pub(crate) name: String,
-  pub(crate) functions: Vec<(String, Callable<CallType, StructType>)>,
+  pub(crate) functions: Vec<(String, Callable<Reference>)>,
   pub(crate) types: Vec<TypeDef>,
 }
 
-type CompiledModule = Module<(String, String), (String, String)>;
+type CompiledModule = Module<(String, String)>;
 type CompiledModules = Vec<CompiledModule>;
-pub(crate) type LinkedModule = Module<(u32, u32), (u32, u32)>;
+pub(crate) type LinkedModule = Module<(u32, u32)>;
 type LinkedModules = Vec<LinkedModule>;
 
 struct ModuleIndexEntry {
