@@ -191,3 +191,25 @@ fn typed_handlers_opt_in_to_retry_before_effects() {
   assert_eq!(once.run(3).unwrap_err(), "instruction limit exceeded");
   assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn inferred_closure_accepts_and_returns_a_derived_type_alongside_a_macro_builtin() {
+  let library = Library::new()
+    .with_type(Point::type_spec())
+    .with_builtin(origin())
+    .with_builtin(("host", "translate", |point: Point, delta: u8| {
+      let x = point.x.checked_add(delta).ok_or("coordinate overflow")?;
+      Ok(Point { x })
+    }))
+    .with_builtin(("host", "x", |point: Point| Ok(point.x)));
+  let mut package = safelisp::Package::compile(
+    "fn main [] -> Int\n  [host::x [host::translate [host::origin] 12]]",
+    &library,
+  )
+  .unwrap();
+  package.set_entry_point(("main", "main")).unwrap();
+  let mut call = Interpreter::with_library(package, library)
+    .call_main()
+    .unwrap();
+  assert_eq!(call.run_until_done().unwrap(), SLValue::Int(12));
+}
