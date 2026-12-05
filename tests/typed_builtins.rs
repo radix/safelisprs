@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use safelisp::{
-  builtin, compile_executable_from_source, HostCtx, HostError, Interpreter, Library, SLValue,
+  compile_executable_from_source, Capture, HostCtx, HostError, Interpreter, Library, SLValue,
   SafelispType, SafelispValue, Signature,
 };
 
@@ -11,11 +11,10 @@ struct Point {
   x: u8,
 }
 
-#[builtin(module = "host", name = "add-points")]
 fn add_points(
-  #[context] ctx: &mut HostCtx<'_, '_>,
+  ctx: &mut HostCtx<'_, '_>,
   points: Vec<Point>,
-  #[capture] total: &Rc<Cell<i64>>,
+  total: Capture<Cell<i64>>,
   offset: i64,
 ) -> Result<i64, HostError> {
   ctx.consume_instructions(points.len() as u64)?;
@@ -26,7 +25,6 @@ fn add_points(
   Ok(total.get())
 }
 
-#[builtin(module = "host")]
 fn origin() -> Result<Point, HostError> {
   Ok(Point { x: 0 })
 }
@@ -34,16 +32,16 @@ fn origin() -> Result<Point, HostError> {
 fn library() -> Library {
   Library::default()
     .with_type(Point::type_spec())
-    .with_builtin(origin())
-    .with_builtin(add_points(Rc::new(Cell::new(2))))
+    .with_builtin(("host", "origin", origin))
+    .with_builtin(("host", "add-points", add_points))
 }
 
 fn run(source: &str) -> Result<SLValue, String> {
   let library = library();
   let pkg = compile_executable_from_source(source, ("main", "main"), &library)?;
-  Interpreter::with_library(pkg, library)
-    .call_main()?
-    .run_until_done()
+  let mut vm = Interpreter::with_library(pkg, library);
+  vm.set_capture(Cell::new(2_i64));
+  vm.call_main()?.run_until_done()
 }
 
 #[test]
@@ -92,8 +90,7 @@ struct Record {
   labels: Vec<String>,
 }
 
-#[builtin(module = "host")]
-fn echo(row: Row, #[capture] calls: &Rc<Cell<u32>>) -> Result<Row, HostError> {
+fn echo(row: Row, calls: Capture<Cell<u32>>) -> Result<Row, HostError> {
   calls.set(calls.get() + 1);
   Ok(row)
 }
@@ -101,30 +98,34 @@ fn echo(row: Row, #[capture] calls: &Rc<Cell<u32>>) -> Result<Row, HostError> {
 #[test]
 fn nested_argument_and_return_conversions_charge_the_same_execution() {
   use safelisp::{sig, Builtin};
-  let calls = Rc::new(Cell::new(0));
+  let calls = Rc::new(Cell::new(0_u32));
   let types = Library::default()
     .with_type(Row::type_spec())
     .with_type(Record::type_spec());
   let source = r#"fn main [] -> host::Row
   [host::echo [new host::Row::Item data:[new host::Record labels:[std::list "hi" "abc"]]]]"#;
-  let execution = |builtin| {
-    let lib = types.clone().with_builtin(builtin);
-    let pkg = compile_executable_from_source(source, ("main", "main"), &lib).unwrap();
-    Interpreter::with_library(pkg, lib).call_main().unwrap()
+  let interpreter = |library| {
+    let pkg = compile_executable_from_source(source, ("main", "main"), &library).unwrap();
+    Interpreter::with_library(pkg, library)
   };
-  let mut raw = execution(Builtin::contextual_value(
+  let raw = Builtin::contextual_value(
     "host",
     "echo",
     Some(1),
     sig(&[], vec![Row::sl_signature()], None, Row::sl_signature()),
     |_, args| Ok(args[0]),
-  ));
+  );
+  let mut raw = interpreter(types.clone().with_builtin(raw))
+    .call_main()
+    .unwrap();
+  let mut typed = interpreter(types.with_builtin(("host", "echo", echo)));
+  typed.set_shared_capture(calls.clone());
   let expected = raw.run_until_done().unwrap();
   // One unit each for the enum, struct, list, two slots and two strings,
   // plus five copied bytes. The return converts the same shape again.
   let conversion = 12;
   let at_call = raw.executed() - 1; // final Return follows echo
-  let mut input = execution(echo(calls.clone()));
+  let mut input = typed.call_main().unwrap();
   let allowance = at_call + conversion - 1;
   assert_eq!(input.run(allowance).unwrap(), safelisp::Status::Paused);
   assert!(input.executed() <= allowance);
@@ -136,67 +137,24 @@ fn nested_argument_and_return_conversions_charge_the_same_execution() {
   assert_eq!(calls.get(), 1);
 
   calls.set(0);
-  let mut output = execution(echo(calls.clone()));
+  let mut output = typed.call_main().unwrap();
   assert_eq!(
     output.run(at_call + 2 * conversion - 1).unwrap_err(),
     "instruction limit exceeded"
   );
   assert_eq!(calls.get(), 1);
 
-  let mut exact = execution(echo(calls.clone()));
+  let mut exact = typed.call_main().unwrap();
   let total = raw.executed() + 2 * conversion;
   assert_eq!(exact.run(total).unwrap(), safelisp::Status::Done(expected));
   assert_eq!(exact.executed(), total);
 }
 
 #[test]
-fn typed_handlers_opt_in_to_retry_before_effects() {
-  use safelisp::Status;
-
-  #[builtin(module = "host", restartable)]
-  fn checked(
-    #[context] ctx: &HostCtx<'_, '_>,
-    #[capture] calls: &Rc<Cell<u32>>,
-  ) -> Result<i64, HostError> {
-    ctx.consume_instructions(4)?;
-    calls.set(calls.get() + 1);
-    Ok(7)
-  }
-
-  #[builtin(module = "host")]
-  fn ordinary(
-    #[context] ctx: &HostCtx<'_, '_>,
-    #[capture] calls: &Rc<Cell<u32>>,
-  ) -> Result<i64, HostError> {
-    calls.set(calls.get() + 1);
-    ctx.consume_instructions(4)?;
-    Ok(7)
-  }
-
-  let calls = Rc::new(Cell::new(0));
-  let exec = |name, builtin| {
-    let lib = Library::default().with_builtin(builtin);
-    let source = format!("[fn main [] ->Int [host::{name}]]");
-    let pkg = compile_executable_from_source(&source, ("main", "main"), &lib).unwrap();
-    Interpreter::with_library(pkg, lib).call_main().unwrap()
-  };
-  let mut retry = exec("checked", checked(calls.clone()));
-  assert_eq!(retry.run(3).unwrap(), Status::Paused);
-  assert_eq!(calls.get(), 0);
-  assert_eq!(retry.run(7).unwrap(), Status::Done(SLValue::Int(7)));
-  assert_eq!(calls.get(), 1);
-
-  calls.set(0);
-  let mut once = exec("ordinary", ordinary(calls.clone()));
-  assert_eq!(once.run(3).unwrap_err(), "instruction limit exceeded");
-  assert_eq!(calls.get(), 1);
-}
-
-#[test]
-fn inferred_closure_accepts_and_returns_a_derived_type_alongside_a_macro_builtin() {
+fn inferred_closure_accepts_and_returns_a_derived_type() {
   let library = Library::new()
     .with_type(Point::type_spec())
-    .with_builtin(origin())
+    .with_builtin(("host", "origin", origin))
     .with_builtin(("host", "translate", |point: Point, delta: u8| {
       let x = point.x.checked_add(delta).ok_or("coordinate overflow")?;
       Ok(Point { x })
