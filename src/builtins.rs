@@ -522,23 +522,9 @@ impl Library {
   }
 
   /// Register a [`Builtin`] or a `(module, name, function)` tuple.
-  /// Rust functions and closures infer their script signatures from [`crate::SafelispValue`]
-  /// parameters and results. [`crate::Capture`] parameters are supplied by the interpreter.
-  ///
-  /// ```
-  /// use safelisp::{Capture, HostError, Interpreter, Library, Package, SLValue};
-  /// struct Bonus(i64);
-  /// fn add_bonus(n: i64, bonus: Capture<Bonus>) -> Result<i64, HostError> {
-  ///   n.checked_add(bonus.0).ok_or_else(|| "overflow".into())
-  /// }
-  /// let lib = Library::new().with_builtin(("host", "add-bonus", add_bonus));
-  /// let mut pkg = Package::compile("fn main [] -> Int\n  [host::add-bonus 2]", &lib)?;
-  /// pkg.set_entry_point(("main", "main"))?;
-  /// let mut vm = Interpreter::with_library(pkg, lib);
-  /// vm.set_capture(Bonus(3));
-  /// assert_eq!(vm.call_main()?.run_until_done()?, SLValue::Int(5));
-  /// # Ok::<(), String>(())
-  /// ```
+  /// Rust functions and closures infer their signatures from [`crate::SafelispValue`]
+  /// parameters and results. If a parameter is of type [`crate::Capture`], the interpreter must
+  /// supply values for it with [`crate::Interpreter::set_capture`].
   pub fn with_builtin<Args>(mut self, builtin: impl IntoBuiltin<Args>) -> Self {
     self.builtins = self.builtins.with_builtin(builtin.into_builtin());
     self

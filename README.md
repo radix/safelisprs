@@ -9,8 +9,9 @@ layout 🤮. It's also statically typed.
 
 ## Rust API
 
-Register a Rust function in a `Library`, compile a script against it, then supply
-the host state when running the script.
+Safelisp is primarily exposed as a Rust library. Build a `Library` of your
+custom host builtins, then you can compile source to bytecode and execute the
+bytecode.
 
 ```rust
 use std::{cell::Cell, rc::Rc};
@@ -29,14 +30,11 @@ let mut package = Package::compile("fn main [] -> Int\n  [host::increment 3]", &
 package.set_entry_point(("main", "main"))?;
 
 let counter = Rc::new(Counter(Cell::new(10)));
-let mut vm = Interpreter::with_library(package, library);
-vm.set_shared_capture(counter.clone());
-assert_eq!(vm.call_main()?.run_until_done()?, SLValue::Int(13));
+let mut interpreter = Interpreter::with_library(package, library);
+interpreter.set_shared_capture(counter.clone());
+assert_eq!(interpreter.call_main()?.run_until_done()?, SLValue::Int(13));
 assert_eq!(counter.0.get(), 13);
 ```
-
-The inferred script signature is `host::increment(Int) -> Int`. The same library
-can compile scripts before a counter exists and run them with different counters.
 
 ### Instruction Count Limits
 
@@ -438,51 +436,28 @@ before calling `Interpreter::call_main`.
 
 ### Builtin Host Functions
 
-Pass `(module, name, handler)` to `Library::with_builtin` to register an ordinary
-Rust function or closure. Each `SafelispValue` argument contributes a script
-parameter. The handler returns `Result<T, HostError>` for a `T: SafelispValue`.
-This form works with the `derive` feature disabled and also accepts types that
-derive `SafelispValue` when the feature is enabled.
-
-An owned function name and a closure let a library bind metadata when it
-registers a function. This example gives scripts a typed, zero-argument function
-for each field. Each invocation reads the values for the current item.
+Host functions are registered in a `Library`.Call `Library::with_builtin` with `(module, name, handler)` to register an ordinary
+Rust function or closure. These Rust functions can accept Safelisp values for any Rust type that impl `SafelispValue`, and can return values that impl `SafelispValue`.
 
 ```rust
 struct Fields(Vec<i64>);
+
+/// This is the Rust function that will be exposed to Safelisp.
+fn item_field(fields: Capture<Fields>) -> Result<i64, HostError> {
+  fields.0.get(index).copied().ok_or_else(|| "item field unavailable".into())
+}
 
 let mut library = Library::new();
 for (index, field) in ["weight", "price"].into_iter().enumerate() {
   library = library.with_builtin((
     "main",
     format!("item-{field}"),
-    move |fields: Capture<Fields>| {
-      fields.0.get(index).copied().ok_or_else(|| "item field unavailable".into())
-    },
+    item_field,
   ));
 }
 // After compiling with this library and creating the interpreter:
-vm.set_capture(Fields(vec![2, 12])); // [item-price] returns 12
+interpreter.set_capture(Fields(vec![2, 12])); // [item-price] returns 12
 ```
-
-- A `Capture<T>` argument can appear in any position. Use `set_capture(value)` to
-  give the interpreter ownership or `set_shared_capture(rc)` for an existing
-  `Rc<T>`. Each capture is keyed by its exact Rust type. Use distinct newtypes
-  for different roles that share an underlying type. A missing capture produces
-  a runtime error before the handler runs.
-- Each execution keeps the bindings in effect when `call_main`, `call_main_with`,
-  or `call_value` creates it. Rebinding a type affects future executions.
-  Interior mutation through `Cell` or `RefCell` is visible to everyone sharing
-  that value. Host-owned captures are outside the guest memory budget.
-- A first `&HostCtx` or `&mut HostCtx` gives access to VM operations such as
-  `consume_instructions`. Argument decoding can pause and retry before calling
-  the handler. A handler error ends the execution unless the registration uses
-  `Restartable(handler)` and the error is `HostError::OutOfInstructions`.
-  A restartable handler must charge before committing effects. Errors encoding
-  the result are terminal because the handler may already have committed effects.
-- Typed handlers accept up to six arguments, including captures, plus the optional
-  context. Raw `Builtin` constructors support variadic and polymorphic signatures,
-  borrowed VM values, and resumable guest callbacks.
 
 Safelisp ships with a default host library containing these prelude functions:
 

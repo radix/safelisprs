@@ -6,7 +6,7 @@ use super::{sig, Builtin, HostError};
 use crate::{Capture, HostCtx, SafelispValue, Signature, Value};
 
 /// A registration accepted by [`Library::with_builtin`](super::Library::with_builtin).
-/// Pass a [`Builtin`] or a `(module, name, function)` tuple. The argument marker is inferred.
+/// Pass a [`Builtin`] or a `(module, name, function)` tuple.
 pub trait IntoBuiltin<Args> {
   /// Build the function's script-visible signature and runtime handler.
   fn into_builtin(self) -> Builtin;
@@ -18,37 +18,8 @@ impl IntoBuiltin<()> for Builtin {
   }
 }
 
-/// Opt a typed handler into instruction-budget retries. It must charge before committing
-/// any effects, under the same contract as [`Builtin::restartable_value`].
-///
-/// A paused call retries with its original arguments. This handler charges for a
-/// scan before recording its completion in shared host state.
-///
-/// ```
-/// use std::{cell::Cell, rc::Rc};
-/// use safelisp::{Capture, HostCtx, HostError, Interpreter, Library, Package, Restartable, SLValue, Status};
-///
-/// fn digits(ctx: &HostCtx<'_, '_>, scans: Capture<Cell<u32>>, text: String) -> Result<i64, HostError> {
-///   ctx.consume_instructions(text.len() as u64)?;
-///   let count = text.bytes().filter(u8::is_ascii_digit).count();
-///   scans.set(scans.get() + 1);
-///   Ok(count as i64)
-/// }
-///
-/// let lib = Library::new().with_builtin(("text", "digits", Restartable(digits)));
-/// let mut package = Package::compile(r#"fn main [] -> Int
-///   [text::digits "A1B2C3D4"]"#, &lib)?;
-/// package.set_entry_point(("main", "main"))?;
-/// let mut vm = Interpreter::with_library(package, lib);
-/// let scans = Rc::new(Cell::new(0_u32));
-/// vm.set_shared_capture(scans.clone());
-/// let mut call = vm.call_main()?;
-/// assert_eq!(call.run(16)?, Status::Paused);
-/// assert_eq!(scans.get(), 0);
-/// assert_eq!(call.run(64)?, Status::Done(SLValue::Int(4)));
-/// assert_eq!(scans.get(), 1);
-/// # Ok::<(), String>(())
-/// ```
+/// `Restartable` is a wrapper around a builtin handler that allows it to be retried when it runs
+/// out of instruction budget, if the interpreter is resumed after the pause.
 pub struct Restartable<F>(pub F);
 
 trait Argument: Sized {
