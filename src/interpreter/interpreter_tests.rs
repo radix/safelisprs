@@ -35,7 +35,11 @@ fn package_with_main_function(function: LinkedFunction) -> Package {
 }
 
 fn exec_with_function(function: LinkedFunction, pre_bound: Vec<SLValue>) -> Execution {
-  let mut exec = Execution::new(package_with_main_function(function), Library::default());
+  let mut exec = Execution::new(
+    package_with_main_function(function),
+    Library::default(),
+    Default::default(),
+  );
   exec.enter_function_at(0, 0, pre_bound).unwrap();
   exec
 }
@@ -704,7 +708,7 @@ fn running_past_end_without_return_errors() {
 #[test]
 fn step_with_no_frames_errors() {
   let pkg = Package::default();
-  let mut exec = Execution::new(pkg, Library::default());
+  let mut exec = Execution::new(pkg, Library::default(), Default::default());
   let err = exec.step().unwrap_err();
   assert!(err.contains("no frames"), "unexpected error: {}", err);
 }
@@ -1127,7 +1131,7 @@ fn cell_wrapping_immediate_allocates_one_gc_box() {
 #[test]
 fn memory_limit_defaults_to_none() {
   let pkg = Package::default();
-  let mut exec = Execution::new(pkg, Library::default());
+  let mut exec = Execution::new(pkg, Library::default(), Default::default());
   assert!(exec.memory_limit().is_none());
   assert_eq!(exec.memory_usage(), exec.gc_allocation_bytes());
   exec.set_memory_limit(Some(123));
@@ -1512,8 +1516,8 @@ fn pacing_debt_is_positive_only() {
 
 #[test]
 fn temporary_reservation_is_scoped_to_one_execution_and_released() {
-  let mut first = Execution::new(Package::default(), Library::default());
-  let second = Execution::new(Package::default(), Library::default());
+  let mut first = Execution::new(Package::default(), Library::default(), Default::default());
+  let second = Execution::new(Package::default(), Library::default(), Default::default());
   let first_before = first.memory_usage();
   let second_before = second.memory_usage();
 
@@ -1532,7 +1536,7 @@ fn temporary_reservation_is_scoped_to_one_execution_and_released() {
 
 #[test]
 fn temporary_reservation_rejects_limit_and_reconciles_capacity() {
-  let mut exec = Execution::new(Package::default(), Library::default());
+  let mut exec = Execution::new(Package::default(), Library::default(), Default::default());
   let baseline = exec.memory_usage();
   exec.set_memory_limit(Some(baseline + 32));
 
@@ -1558,8 +1562,8 @@ fn temporary_reservation_rejects_limit_and_reconciles_capacity() {
 
 #[test]
 fn reservation_cannot_be_reconciled_by_another_execution() {
-  let mut first = Execution::new(Package::default(), Library::default());
-  let mut second = Execution::new(Package::default(), Library::default());
+  let mut first = Execution::new(Package::default(), Library::default(), Default::default());
+  let mut second = Execution::new(Package::default(), Library::default(), Default::default());
   let first_before = first.memory_usage();
 
   let mut reservation = first

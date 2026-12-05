@@ -8,6 +8,9 @@ use ::std::{
 use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
 use crate::types::Signature;
 
+mod function;
+pub use function::{IntoLibraryEntry, Restartable};
+
 /// Deterministic random-number builtins and value construction.
 pub mod rand;
 /// The standard builtin library.
@@ -550,9 +553,22 @@ impl<B: Borrow<BuiltinSpec>> HostLibrary<B> {
     }
   }
 
-  /// Register a builtin (builder style).
-  pub fn with_builtin(mut self, builtin: B) -> Self {
-    self.builtins.push(builtin);
+  /// Register a builtin. In an executable library, a `(module, name, function)` tuple
+  /// infers the script signature from the function's Rust argument and return types.
+  /// [`crate::Capture`] arguments come from the interpreter when the function is called.
+  ///
+  /// ```
+  /// use safelisp::{Capture, HostError, Library, Signature};
+  /// struct Offset(i64);
+  /// fn add(offset: Capture<Offset>, n: i64) -> Result<i64, HostError> {
+  ///   Ok(n + offset.0)
+  /// }
+  /// let library = Library::new().with_builtin(("host", "add", add));
+  /// let declaration = library.builtin_specs().next().unwrap();
+  /// assert_eq!(declaration.signature.params, [Signature::Int]);
+  /// ```
+  pub fn with_builtin<Args>(mut self, builtin: impl IntoLibraryEntry<B, Args>) -> Self {
+    self.builtins.push(builtin.into_entry());
     self
   }
 
