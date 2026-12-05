@@ -41,3 +41,34 @@ fn slc_uses_std_prelude() {
 
   assert_eq!(result, SLValue::Int(3));
 }
+
+#[test]
+fn serialized_packages_keep_signatures_and_can_select_another_entry() {
+  use safelisp::{Library, Signature};
+
+  let mut package = Package::compile(
+    "fn main [] -> Int\n  3\nfn tooltip [] -> String\n  \"description\"",
+    &Library::default(),
+  )
+  .unwrap();
+  package.set_entry_point(("main", "main")).unwrap();
+  let binary = bincode::serialize(&package).unwrap();
+  let yaml = serde_yaml::to_string(&package).unwrap();
+  for mut loaded in [
+    bincode::deserialize::<Package>(&binary).unwrap(),
+    serde_yaml::from_str::<Package>(&yaml).unwrap(),
+  ] {
+    assert_eq!(loaded, package);
+    let tooltip = ("main", "tooltip");
+    assert_eq!(
+      loaded.function_signature(tooltip).unwrap().ret,
+      Signature::String
+    );
+    loaded.set_entry_point(tooltip).unwrap();
+    let mut execution = Interpreter::new(loaded).call_main().unwrap();
+    assert_eq!(
+      execution.run_until_done().unwrap(),
+      SLValue::String("description".into())
+    );
+  }
+}
