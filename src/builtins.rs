@@ -1,9 +1,12 @@
 //! Builtin definitions and composable host libraries.
 
-use ::std::sync::Arc;
+use ::std::{borrow::Cow, sync::Arc};
 
 use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
 use crate::types::{FunctionSignature, Signature};
+
+mod function;
+pub use function::{IntoBuiltin, Restartable};
 
 /// Deterministic random-number builtins and value construction.
 pub mod rand;
@@ -38,7 +41,7 @@ pub struct BuiltinSpec {
   /// Module name containing the builtin.
   pub module: &'static str,
   /// Function name exported by the builtin.
-  pub name: &'static str,
+  pub name: Cow<'static, str>,
   /// Fixed argument count, or `None` for a variadic builtin.
   pub num_params: Option<u16>,
   /// Compile-time type signature for the builtin.
@@ -298,7 +301,7 @@ impl Builtin {
   /// Handler errors are terminal. Use [`Self::restartable_value`] to allow retries.
   pub fn contextual(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     num_params: Option<u16>,
     signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<SLVal<'gc>, HostError>
@@ -315,7 +318,7 @@ impl Builtin {
   /// preserve object identity, such as list indexing.
   pub fn contextual_value(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     num_params: Option<u16>,
     signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
@@ -332,7 +335,7 @@ impl Builtin {
   /// effects. Earlier successful charges remain counted on every attempt.
   pub fn restartable_value(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     num_params: Option<u16>,
     signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
@@ -341,7 +344,7 @@ impl Builtin {
     Builtin {
       spec: BuiltinSpec {
         module,
-        name,
+        name: name.into(),
         num_params,
         signature,
       },
@@ -356,7 +359,7 @@ impl Builtin {
   /// Use [`Self::resumable_with_retries`] to allow a failed charge to pause.
   pub fn resumable(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     num_params: Option<u16>,
     signature: FunctionSignature,
     start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), HostError>
@@ -383,7 +386,7 @@ impl Builtin {
   /// Once a poll schedules a guest call it must return `Ok(HostPoll::Pending)`.
   pub fn resumable_with_retries(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     num_params: Option<u16>,
     signature: FunctionSignature,
     start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), HostError>
@@ -397,7 +400,7 @@ impl Builtin {
     Builtin {
       spec: BuiltinSpec {
         module,
-        name,
+        name: name.into(),
         num_params,
         signature,
       },
@@ -411,14 +414,14 @@ impl Builtin {
   /// A unary (one-arg) builtin.
   pub fn unary(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     signature: FunctionSignature,
     func: impl for<'gc> Fn(Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
         module,
-        name,
+        name: name.into(),
         num_params: Some(1),
         signature,
       },
@@ -431,14 +434,14 @@ impl Builtin {
   /// A binary (two-arg) builtin. `func` receives `(left, right)`.
   pub fn binary(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     signature: FunctionSignature,
     func: impl for<'gc> Fn(Value<'gc>, Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
         module,
-        name,
+        name: name.into(),
         num_params: Some(2),
         signature,
       },
@@ -454,14 +457,14 @@ impl Builtin {
   /// `Instruction::CallDynamic`) to know how many args to pop.
   pub fn variadic(
     module: &'static str,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     signature: FunctionSignature,
     func: impl for<'gc> Fn(&[Value<'gc>]) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
       spec: BuiltinSpec {
         module,
-        name,
+        name: name.into(),
         num_params: None,
         signature,
       },
@@ -505,7 +508,7 @@ impl Builtins {
 pub struct Library {
   builtins: Builtins,
   types: Vec<CustomTypeSpec>,
-  prelude: Vec<(&'static str, &'static str)>,
+  prelude: Vec<(&'static str, Cow<'static, str>)>,
 }
 
 impl Library {
@@ -518,9 +521,12 @@ impl Library {
     }
   }
 
-  /// Register a builtin (builder style).
-  pub fn with_builtin(mut self, builtin: Builtin) -> Self {
-    self.builtins = self.builtins.with_builtin(builtin);
+  /// Register a [`Builtin`] or a `(module, name, function)` tuple.
+  /// Rust functions and closures infer their signatures from [`crate::SafelispValue`]
+  /// parameters and results. If a parameter is of type [`crate::Capture`], the interpreter must
+  /// supply values for it with [`crate::Interpreter::set_capture`].
+  pub fn with_builtin<Args>(mut self, builtin: impl IntoBuiltin<Args>) -> Self {
+    self.builtins = self.builtins.with_builtin(builtin.into_builtin());
     self
   }
 
@@ -531,9 +537,10 @@ impl Library {
   }
 
   /// Add one builtin function to the default lexical prelude.
-  pub fn with_prelude(mut self, module: &'static str, name: &'static str) -> Self {
-    if !self.prelude.contains(&(module, name)) {
-      self.prelude.push((module, name));
+  pub fn with_prelude(mut self, module: &'static str, name: impl Into<Cow<'static, str>>) -> Self {
+    let entry = (module, name.into());
+    if !self.prelude.contains(&entry) {
+      self.prelude.push(entry);
     }
     self
   }
@@ -543,7 +550,7 @@ impl Library {
     let promoted = self
       .builtins()
       .filter(|builtin| builtin.spec().module == module)
-      .map(|builtin| (builtin.spec().module, builtin.spec().name))
+      .map(|builtin| (builtin.spec().module, builtin.spec().name.clone()))
       .collect::<Vec<_>>();
     for entry in promoted {
       if !self.prelude.contains(&entry) {
@@ -572,8 +579,12 @@ impl Library {
   }
 
   /// The functions imported into lexical scope by default for this library.
-  pub fn prelude(&self) -> &[(&'static str, &'static str)] {
-    &self.prelude
+  pub fn prelude(&self) -> Vec<(&str, &str)> {
+    self
+      .prelude
+      .iter()
+      .map(|(module, name)| (*module, name.as_ref()))
+      .collect()
   }
 
   /// Look up a builtin by `(module, name)`.

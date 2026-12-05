@@ -14,23 +14,26 @@ custom host builtins, then you can compile source to bytecode and execute the
 bytecode.
 
 ```rust
-use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, SLValue};
+use std::{cell::Cell, rc::Rc};
+use safelisp::{Capture, HostError, Interpreter, Library, Package, SLValue};
 
-#[builtin(module = "host")]
-fn square(n: i64) -> Result<i64, HostError> {
-  n.checked_mul(n).ok_or_else(|| "square overflow".into())
+struct Counter(Cell<i64>);
+
+fn increment(counter: Capture<Counter>, by: i64) -> Result<i64, HostError> {
+  let next = counter.0.get().checked_add(by).ok_or("counter overflow")?;
+  counter.0.set(next);
+  Ok(next)
 }
 
-let source = r#"
-fn main [] -> Int
-  [host::square 12]
-"#;
-let library = Library::default().with_builtin(square());
-let package = compile_executable_from_source(source, ("main", "main"), &library)?;
-let interpreter = Interpreter::with_library(package, library);
-let mut execution = interpreter.call_main()?;
+let library = Library::new().with_builtin(("host", "increment", increment));
+let mut package = Package::compile("fn main [] -> Int\n  [host::increment 3]", &library)?;
+package.set_entry_point(("main", "main"))?;
 
-assert_eq!(execution.run_until_done()?, SLValue::Int(144));
+let counter = Rc::new(Counter(Cell::new(10)));
+let mut interpreter = Interpreter::with_library(package, library);
+interpreter.set_shared_capture(counter.clone());
+assert_eq!(interpreter.call_main()?.run_until_done()?, SLValue::Int(13));
+assert_eq!(counter.0.get(), 13);
 ```
 
 ### Instruction Count Limits
@@ -433,25 +436,27 @@ before calling `Interpreter::call_main`.
 
 ### Builtin Host Functions
 
-Host functions are registered in a `Library`. Their signatures participate in
-compile-time type checking, while their Rust handlers run at interpretation
-time.
+Host functions are registered in a `Library`.Call `Library::with_builtin` with `(module, name, handler)` to register an ordinary
+Rust function or closure. These Rust functions can accept Safelisp values for any Rust type that impl `SafelispValue`, and can return values that impl `SafelispValue`.
 
 ```rust
-let library = Library::default()
-  .with_builtin(Builtin::binary(
-    "host",
-    "clamp-min",
-    sig(&[], vec![Signature::Int, Signature::Int], None, Signature::Int),
-    |value, minimum| match (value, minimum) {
-      (Value::Int(value), Value::Int(minimum)) => Ok(Value::Int(value.max(minimum))),
-      (value, minimum) => Err(format!(
-        "clamp-min expected [Int, Int], got [{}, {}]",
-        value.type_name(),
-        minimum.type_name(),
-      ).into()),
-    },
+struct Fields(Vec<i64>);
+
+/// This is the Rust function that will be exposed to Safelisp.
+fn item_field(fields: Capture<Fields>) -> Result<i64, HostError> {
+  fields.0.get(index).copied().ok_or_else(|| "item field unavailable".into())
+}
+
+let mut library = Library::new();
+for (index, field) in ["weight", "price"].into_iter().enumerate() {
+  library = library.with_builtin((
+    "main",
+    format!("item-{field}"),
+    item_field,
   ));
+}
+// After compiling with this library and creating the interpreter:
+interpreter.set_capture(Fields(vec![2, 12])); // [item-price] returns 12
 ```
 
 Safelisp ships with a default host library containing these prelude functions:

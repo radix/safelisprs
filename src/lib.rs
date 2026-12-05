@@ -25,14 +25,14 @@ mod types;
 
 pub use builtins::{
   sig, Builtin, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec, CustomVariantSpec,
-  HostError, Library, Trait,
+  HostError, IntoBuiltin, Library, Restartable, Trait,
 };
 pub use compiler::{
   compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,
   Package,
 };
 pub use interpreter::{
-  Accounted, Args, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
+  Accounted, Args, Capture, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
   MemoryReservation, Partial, SLVal, SLValue, Status, StructInstance, Value,
 };
 pub use types::{FunctionSignature, QualifiedTypeName, SafelispType, SafelispValue, Signature};
@@ -41,6 +41,3 @@ pub use types::{FunctionSignature, QualifiedTypeName, SafelispType, SafelispValu
 // `use safelisp::SafelispValue;` brings both into scope.
 #[cfg(feature = "derive")]
 pub use safelisp_derive::SafelispValue;
-
-#[cfg(feature = "derive")]
-pub use safelisp_derive::builtin;
