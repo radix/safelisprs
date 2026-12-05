@@ -1,4 +1,6 @@
+use std::any::{type_name, Any, TypeId};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -442,6 +444,8 @@ impl<T> std::ops::IndexMut<usize> for TrackedVec<T> {
 #[derive(Collect)]
 #[collect(no_drop)]
 struct ExecRoot<'gc> {
+  #[collect(require_static)]
+  captures: Captures,
   #[collect(require_static)]
   instructions: InstructionCounter,
   stack: TrackedVec<Value<'gc>>,
@@ -1013,8 +1017,28 @@ impl<'gc> SLVal<'gc> {
   }
 }
 
+type Captures = Rc<HashMap<TypeId, Rc<dyn Any>>>;
+
+/// An owned handle to interpreter-supplied data, injected into a host function by Rust type.
+/// Cloning the handle shares its value. Use interior mutability for mutable host state.
+pub struct Capture<T>(Rc<T>);
+
+impl<T> std::ops::Deref for Capture<T> {
+  type Target = T;
+  fn deref(&self) -> &T {
+    &self.0
+  }
+}
+
+impl<T> Clone for Capture<T> {
+  fn clone(&self) -> Self {
+    Capture(self.0.clone())
+  }
+}
+
 /// A compiled Safelisp package paired with the builtin registry used to run it.
 pub struct Interpreter {
+  captures: Captures,
   package: Package,
   library: Library,
 }
@@ -1022,7 +1046,11 @@ pub struct Interpreter {
 impl Interpreter {
   /// Construct an interpreter with an explicit host library.
   pub fn with_library(package: Package, library: Library) -> Self {
-    Interpreter { package, library }
+    Interpreter {
+      package,
+      library,
+      captures: Default::default(),
+    }
   }
 
   /// Construct an interpreter that will run with [`Library::default`].
@@ -1032,6 +1060,17 @@ impl Interpreter {
 }
 
 impl Interpreter {
+  /// Supply a value to future executions. Replacing a type preserves existing executions'
+  /// bindings, including paused calls. Use distinct newtypes for distinct roles of one type.
+  pub fn set_capture<T: 'static>(&mut self, value: T) {
+    self.set_shared_capture(Rc::new(value));
+  }
+
+  /// Supply a value already shared with the embedding application.
+  pub fn set_shared_capture<T: 'static>(&mut self, value: Rc<T>) {
+    Rc::make_mut(&mut self.captures).insert(TypeId::of::<T>(), value);
+  }
+
   /// Set up an `Execution` ready to run `main`.
   pub fn call_main(&self) -> Result<Execution, String> {
     self.call_main_with(vec![])
@@ -1055,7 +1094,11 @@ impl Interpreter {
             args.len()
           ));
         }
-        let mut exec = Execution::new(self.package.clone(), self.library.clone());
+        let mut exec = Execution::new(
+          self.package.clone(),
+          self.library.clone(),
+          self.captures.clone(),
+        );
         exec.enter_function_at(module, function, args)?;
         Ok(exec)
       } else {
@@ -1074,7 +1117,11 @@ impl Interpreter {
   /// produced by one execution can be fed into any other execution (or the
   /// same one).
   pub fn call_value(&self, callable: SLValue, args: Vec<SLValue>) -> Result<Execution, String> {
-    let mut exec = Execution::new(self.package.clone(), self.library.clone());
+    let mut exec = Execution::new(
+      self.package.clone(),
+      self.library.clone(),
+      self.captures.clone(),
+    );
     exec.push_and_call_dynamic(callable, args)?;
     Ok(exec)
   }
@@ -1117,10 +1164,11 @@ pub struct Execution {
 }
 
 impl Execution {
-  fn new(package: Package, library: Library) -> Self {
+  fn new(package: Package, library: Library, captures: Captures) -> Self {
     let tracker = Rc::new(MemoryTracker::new());
     let tracker_for_root = tracker.clone();
     let arena = Arena::new(move |_mc| ExecRoot {
+      captures,
       instructions: InstructionCounter::default(),
       stack: TrackedVec::new(tracker_for_root.clone()),
       frames: TrackedVec::new(tracker_for_root.clone()),
@@ -2387,6 +2435,17 @@ impl<'gc, 'call> HostCtx<'gc, 'call> {
         Ok(None)
       }
     }
+  }
+
+  /// Look up an execution's host state by its concrete Rust type.
+  pub fn capture<T: 'static>(&self) -> Result<Capture<T>, HostError> {
+    self
+      .root
+      .captures
+      .get(&TypeId::of::<T>())
+      .and_then(|value| value.clone().downcast::<T>().ok())
+      .map(Capture)
+      .ok_or_else(|| format!("missing interpreter capture for {}", type_name::<T>()).into())
   }
 
   /// Charge an aggregate and bound nested calls to `SafelispValue::to_value`.

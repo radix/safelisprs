@@ -82,3 +82,31 @@ fn owned_builtin_names_resolve_and_dispatch() {
     SLValue::Int(8)
   );
 }
+
+#[test]
+fn raw_handler_can_borrow_shared_host_state_until_the_execution_is_dropped() {
+  use ::std::{cell::RefCell, rc::Rc};
+  let host = Rc::new(RefCell::new(3_i64));
+  let library = safelisp::Library::new().with_builtin(Builtin::contextual_value(
+    "host",
+    "advance",
+    Some(0),
+    sig(&[], vec![], None, Signature::Int),
+    |ctx, _| {
+      let host = ctx.capture::<RefCell<i64>>()?;
+      let mut value = host.borrow_mut();
+      *value += 1;
+      Ok(Value::Int(*value))
+    },
+  ));
+  let mut package =
+    safelisp::Package::compile("fn main [] -> Int\n  [host::advance]", &library).unwrap();
+  package.set_entry_point(("main", "main")).unwrap();
+  let mut vm = Interpreter::with_library(package, library);
+  vm.set_shared_capture(host.clone());
+  let mut execution = vm.call_main().unwrap();
+  drop(vm);
+  assert_eq!(execution.run_until_done().unwrap(), SLValue::Int(4));
+  drop(execution);
+  assert_eq!(Rc::try_unwrap(host).unwrap().into_inner(), 4);
+}

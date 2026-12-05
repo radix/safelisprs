@@ -32,7 +32,7 @@ pub use compiler::{
   Package,
 };
 pub use interpreter::{
-  Accounted, Args, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
+  Accounted, Args, Capture, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
   MemoryReservation, Partial, SLVal, SLValue, Status, StructInstance, Value,
 };
 pub use types::{FunctionSignature, QualifiedTypeName, SafelispType, SafelispValue, Signature};
