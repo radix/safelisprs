@@ -3,14 +3,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::builtins::{
-  BuiltinSignature, CustomTypeKind, CustomTypeSpec, FunctionSignature, Library, Trait,
-};
+use crate::builtins::{CustomTypeKind, CustomTypeSpec, Library, Trait};
 use crate::parser::{
   source_position, ASTKind, AstId, BindingId, Enum as EnumAst, EnumVariant, Function, Identifier,
   MatchArm, MatchPattern, ResolvedName, Span, Struct as StructAst, TypeAst, TypeNameAst, AST,
 };
-use crate::types::{QualifiedTypeName, Signature};
+use crate::types::{FunctionSignature, QualifiedTypeName, Signature};
 
 pub type TvRef = Rc<RefCell<TypeVar>>;
 
@@ -159,7 +157,9 @@ impl FnScheme {
   }
 }
 
-// Top-level schemes contain only annotations and their rigid type parameters.
+/// Convert a type from a top-level declaration to its public signature representation.
+/// Generic parameters retain their declared names. Inference variables and divergence
+/// arise while checking expressions and cannot occur in a declared parameter or return type.
 fn declared_type(ty: &Type) -> Signature {
   match ty {
     Type::Int => Signature::Int,
@@ -1358,7 +1358,7 @@ impl Checker {
     ))
   }
 
-  fn scheme_from_builtin(&mut self, signature: &BuiltinSignature) -> Result<FnScheme, TypeError> {
+  fn scheme_from_builtin(&mut self, signature: &FunctionSignature) -> Result<FnScheme, TypeError> {
     let mut vars = HashMap::new();
     let mut quantified = Vec::new();
     for (name, bounds) in &signature.type_vars {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::builtins::{CustomTypeKind, CustomTypeSpec, FunctionSignature, Library};
+use crate::builtins::{CustomTypeKind, CustomTypeSpec, Library};
 use crate::closure::transform_closures_in_module;
 use crate::parser::{
   self, ASTKind, BindingId, Identifier, MatchPattern, ResolvedName, AST, DEFAULT_MAX_PARSE_DEPTH,
@@ -8,6 +8,7 @@ use crate::parser::{
 use crate::resolver::resolve_module_names;
 use crate::typecheck::ConstructionInfo;
 use crate::typecheck::{CheckedModule, MatchArmInfo, TypecheckInfo};
+use crate::types::FunctionSignature;
 
 /// Tunable knobs for compiling Safelisp source.
 #[derive(Clone, Debug)]

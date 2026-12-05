@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::builtins::{CustomTypeSpec, HostError};
+use crate::builtins::{CustomTypeSpec, HostError, Trait};
 use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
 
 pub(crate) const SOURCE_MODULE: &str = "main";
@@ -48,6 +48,19 @@ impl fmt::Display for QualifiedTypeName {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "{}", self.display())
   }
+}
+
+/// The declared types and generic bounds of a Safelisp function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionSignature {
+  /// Generic type variables and their required trait bounds.
+  pub type_vars: Vec<(String, Vec<Trait>)>,
+  /// Fixed positional parameter types.
+  pub params: Vec<Signature>,
+  /// Variadic rest parameter type, if the function accepts extra arguments.
+  pub rest: Option<Signature>,
+  /// Return type of the function.
+  pub ret: Signature,
 }
 
 /// A Safelisp type expression used in function signatures.

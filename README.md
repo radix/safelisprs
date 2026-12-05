@@ -430,8 +430,7 @@ which entry point to call. `program.function_signature(("main", "describe"))`
 returns the checked declaration for that function, including parameter types,
 return type, and any generic bounds. A missing name returns `None`. Once you
 have chosen a function, `program.into_executable(("main", "describe"))` selects
-it for `Interpreter::call_main` using the compiled code. The resulting
-`Package` uses the existing bytecode format.
+it for `Interpreter::call_main` using the compiled code.
 
 ### Builtin Host Functions
 
