@@ -425,12 +425,11 @@ that value is discarded. The number of patterns must match the tuple's arity.
 
 ### Inspecting named functions
 
-Use `compile_program_from_source` to typecheck and link a program before deciding
-which entry point to call. `program.function_signature(("main", "describe"))`
-returns the checked declaration for that function, including parameter types,
-return type, and any generic bounds. A missing name returns `None`. Once you
-have chosen a function, `program.into_executable(("main", "describe"))` selects
-it for `Interpreter::call_main` using the compiled code.
+Use `Package::compile` to typecheck and link the source. Look up any declared
+function with `package.function_signature(("main", "describe"))` to inspect its
+parameters, return type and generic bounds. A missing name returns `None`.
+Select the function to run with `package.set_entry_point(("main", "describe"))`
+before calling `Interpreter::call_main`.
 
 ### Builtin Host Functions
 

@@ -11,7 +11,7 @@ pub mod rand;
 pub mod std;
 
 /// A type-class-style bound that a generic builtin type variable can require.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Trait {
   /// Values support addition through the `+` builtin.
   Add,

@@ -6,7 +6,7 @@ use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
 pub(crate) const SOURCE_MODULE: &str = "main";
 
 /// A type name qualified by the module that declares it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QualifiedTypeName {
   module: String,
   name: String,
@@ -51,7 +51,7 @@ impl fmt::Display for QualifiedTypeName {
 }
 
 /// The declared types and generic bounds of a Safelisp function.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionSignature {
   /// Generic type variables and their required trait bounds.
   pub type_vars: Vec<(String, Vec<Trait>)>,
@@ -64,7 +64,7 @@ pub struct FunctionSignature {
 }
 
 /// A Safelisp type expression used in function signatures.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signature {
   /// The integer type.
   Int,

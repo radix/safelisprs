@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::builtins::{CustomTypeKind, CustomTypeSpec, Library};
 use crate::closure::transform_closures_in_module;
@@ -44,15 +45,13 @@ impl Default for CompileOptions {
   }
 }
 
-/// A compiled Safelisp package.
-/// If a `main` is present, the interpreter can execute it directly.
+/// Linked Safelisp bytecode with checked function signatures and an optional entry point.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Package {
-  /// While the names here *can* be used for function lookup, they are only
-  /// included for debugging purposes. In a complete "executable" package, all
-  /// calls will be represented with index-based function offsets.
   pub(crate) modules: LinkedModules,
   pub(crate) main: Option<(u32, u32)>,
+  // Executions clone the package and share its immutable declarations.
+  pub(crate) signatures: Arc<BTreeMap<String, BTreeMap<String, FunctionSignature>>>,
 }
 
 pub(crate) type LinkedCallable = Callable<(u32, u32), (u32, u32)>;
@@ -184,7 +183,6 @@ type CompiledModules = Vec<CompiledModule>;
 pub(crate) type LinkedModule = Module<(u32, u32), (u32, u32)>;
 type LinkedModules = Vec<LinkedModule>;
 
-#[derive(Debug, Clone)]
 struct ModuleIndexEntry {
   module: u32,
   functions: HashMap<String, u32>,
@@ -193,32 +191,82 @@ struct ModuleIndexEntry {
 
 type ModuleIndex = HashMap<String, ModuleIndexEntry>;
 
-/// Typechecked, linked code whose named functions can be inspected before choosing an entry point.
-#[derive(Debug, Clone)]
-pub struct CompiledProgram {
-  modules: LinkedModules,
-  index: ModuleIndex,
-  signatures: HashMap<String, HashMap<String, FunctionSignature>>,
-}
+impl Package {
+  /// Compile and link the source without selecting an entry point.
+  ///
+  /// ```
+  /// use safelisp::{Interpreter, Library, Package, Signature, SLValue};
+  /// let mut package = Package::compile("fn describe [] -> String\n  \"hello\"", &Library::default())?;
+  /// let hook = package.function_signature(("main", "describe")).unwrap();
+  /// assert!(hook.params.is_empty());
+  /// assert_eq!(hook.ret, Signature::String);
+  /// assert!(package.function_signature(("main", "missing")).is_none());
+  /// package.set_entry_point(("main", "describe"))?;
+  /// let value = Interpreter::new(package).call_main()?.run_until_done()?;
+  /// assert_eq!(value, SLValue::String("hello".into()));
+  /// # Ok::<(), String>(())
+  /// ```
+  pub fn compile(module_source: &str, library: &Library) -> Result<Self, String> {
+    Self::compile_with_options(module_source, library, &CompileOptions::default())
+  }
 
-impl CompiledProgram {
+  /// Typecheck and link the whole source using the supplied parsing limits.
+  /// The result is available even when the source declares no function named `main`.
+  pub fn compile_with_options(
+    module_source: &str,
+    library: &Library,
+    options: &CompileOptions,
+  ) -> Result<Self, String> {
+    let asts = parser::read_multiple_with_depth(module_source, options.max_parse_depth)?;
+    let module_symbols = library
+      .builtins()
+      .filter(|builtin| builtin.spec().module == "main")
+      .map(|builtin| builtin.spec().name)
+      .collect::<Vec<_>>();
+    let asts = resolve_module_names("main", &asts, library.prelude(), &module_symbols)?;
+    let checked =
+      crate::typecheck::typecheck(asts, library).map_err(|error| error.render(module_source))?;
+    let module = compile_resolved_module("main", &checked, library)?;
+    let modules = inject_builtin_specs(vec![module], library)?;
+    let modules = inject_library_types(modules, library)?;
+    let index = index_modules(modules.iter());
+    Ok(Self {
+      modules: link(&index, modules)?,
+      main: None,
+      signatures: Arc::new(checked.into_type_info().signatures),
+    })
+  }
+
   /// Look up a top-level source function or registered builtin by module and name.
   pub fn function_signature(&self, path: (&str, &str)) -> Option<&FunctionSignature> {
     self.signatures.get(path.0)?.get(path.1)
   }
 
-  /// Select the function invoked by [`crate::Interpreter::call_main`] and produce a serializable executable.
-  pub fn into_executable(self, path: (&str, &str)) -> Result<Package, String> {
-    let main = find_function(&self.index, path.0, path.1)
+  /// Select the named entry point for [`crate::Interpreter::call_main`].
+  /// A missing name returns an error and preserves the current selection.
+  pub fn set_entry_point(&mut self, path: (&str, &str)) -> Result<(), String> {
+    let entry = self
+      .find_module(path.0)
+      .and_then(|(module_index, module)| {
+        let function_index = module
+          .functions
+          .iter()
+          .position(|(name, _)| name == path.1)?;
+        Some((module_index as u32, function_index as u32))
+      })
       .ok_or_else(|| format!("Main function {path:?} was not found!"))?;
-    Ok(Package {
-      modules: self.modules,
-      main: Some(main),
-    })
+    self.main = Some(entry);
+    Ok(())
   }
-}
 
-impl Package {
+  fn find_module(&self, name: &str) -> Option<(usize, &LinkedModule)> {
+    self
+      .modules
+      .iter()
+      .enumerate()
+      .find(|(_, module)| module.name == name)
+  }
+
   pub(crate) fn get_module(&self, mod_index: u32) -> Option<&LinkedModule> {
     self.modules.get(mod_index as usize)
   }
@@ -233,10 +281,7 @@ impl Package {
 
   pub(crate) fn find_type(&self, module_name: &str, type_name: &str) -> Option<(u32, u32)> {
     self
-      .modules
-      .iter()
-      .enumerate()
-      .find(|(_, module)| module.name == module_name)
+      .find_module(module_name)
       .and_then(|(module_index, module)| {
         module
           .types
@@ -988,53 +1033,9 @@ pub fn compile_executable_from_source_with_options(
   library: &Library,
   options: &CompileOptions,
 ) -> Result<Package, String> {
-  compile_program_from_source_with_options(module_source, library, options)?.into_executable(main)
-}
-
-/// Compile source for signature inspection and subsequent entry point selection.
-///
-/// ```
-/// use safelisp::{compile_program_from_source, Library, Signature};
-/// let program = compile_program_from_source("fn describe [] -> String\n  \"hello\"", &Library::default())?;
-/// let hook = program.function_signature(("main", "describe")).unwrap();
-/// assert!(hook.params.is_empty());
-/// assert_eq!(hook.ret, Signature::String);
-/// assert!(program.function_signature(("main", "missing")).is_none());
-/// let executable = program.into_executable(("main", "describe"))?;
-/// # Ok::<(), String>(())
-/// ```
-pub fn compile_program_from_source(
-  module_source: &str,
-  library: &Library,
-) -> Result<CompiledProgram, String> {
-  compile_program_from_source_with_options(module_source, library, &CompileOptions::default())
-}
-
-/// Typecheck and link the whole source using the supplied parsing limits.
-/// The result is available even when the source declares no function named `main`.
-pub fn compile_program_from_source_with_options(
-  module_source: &str,
-  library: &Library,
-  options: &CompileOptions,
-) -> Result<CompiledProgram, String> {
-  let asts = parser::read_multiple_with_depth(module_source, options.max_parse_depth)?;
-  let module_symbols = library
-    .builtins()
-    .filter(|builtin| builtin.spec().module == "main")
-    .map(|builtin| builtin.spec().name)
-    .collect::<Vec<_>>();
-  let asts = resolve_module_names("main", &asts, library.prelude(), &module_symbols)?;
-  let checked =
-    crate::typecheck::typecheck(asts, library).map_err(|error| error.render(module_source))?;
-  let module = compile_resolved_module("main", &checked, library)?;
-  let modules = inject_builtin_specs(vec![module], library)?;
-  let modules = inject_library_types(modules, library)?;
-  let index = index_modules(modules.iter());
-  Ok(CompiledProgram {
-    modules: link(&index, modules)?,
-    index,
-    signatures: checked.into_type_info().signatures,
-  })
+  let mut package = Package::compile_with_options(module_source, library, options)?;
+  package.set_entry_point(main)?;
+  Ok(package)
 }
 
 fn type_def_from_custom(type_: &CustomTypeSpec) -> TypeDef {

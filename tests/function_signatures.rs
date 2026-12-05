@@ -1,4 +1,4 @@
-use safelisp::{compile_program_from_source, sig, Interpreter, Library, SLValue, Signature, Trait};
+use safelisp::{sig, Interpreter, Library, Package, SLValue, Signature, Trait};
 
 #[test]
 fn inspect_named_functions_and_select_an_entry_without_recompiling() {
@@ -15,8 +15,8 @@ fn double [x: A] -> A where [[A Add]]
 fn gather [make: [Fn [...Int] -> [List Int]]] -> [List Int]
   [make 1 2]
 "#;
-  let program = compile_program_from_source(source, &Library::default()).unwrap();
-  let signature = |module, name| program.function_signature((module, name)).unwrap();
+  let mut package = Package::compile(source, &Library::default()).unwrap();
+  let signature = |module, name| package.function_signature((module, name)).unwrap();
   assert_eq!(
     signature("main", "main"),
     &sig(&[], vec![], None, Signature::Void)
@@ -47,9 +47,11 @@ fn gather [make: [Fn [...Int] -> [List Int]]] -> [List Int]
     }]
   );
   assert!(signature("std", "list").rest.is_some());
-  assert!(program.function_signature(("std", "tooltip")).is_none());
-  assert!(program.function_signature(("main", "missing")).is_none());
-  let package = program.into_executable(("main", "tooltip")).unwrap();
+  assert!(package.function_signature(("std", "tooltip")).is_none());
+  assert!(package.function_signature(("main", "missing")).is_none());
+  package.set_entry_point(("main", "main")).unwrap();
+  package.set_entry_point(("main", "tooltip")).unwrap();
+  assert!(package.set_entry_point(("main", "missing")).is_err());
   assert_eq!(
     Interpreter::new(package)
       .call_main()
@@ -63,8 +65,8 @@ fn gather [make: [Fn [...Int] -> [List Int]]] -> [List Int]
 #[test]
 fn missing_entry_and_invalid_source_are_distinct() {
   let lib = Library::default();
-  let program = compile_program_from_source("fn other [] -> Int\n  7", &lib).unwrap();
-  assert!(program.function_signature(("main", "main")).is_none());
-  assert!(program.into_executable(("main", "main")).is_err());
-  assert!(compile_program_from_source("fn broken [] -> String\n  7", &lib).is_err());
+  let mut package = Package::compile("fn other [] -> Int\n  7", &lib).unwrap();
+  assert!(package.function_signature(("main", "main")).is_none());
+  assert!(package.set_entry_point(("main", "main")).is_err());
+  assert!(Package::compile("fn broken [] -> String\n  7", &lib).is_err());
 }

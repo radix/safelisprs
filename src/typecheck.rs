@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -243,7 +243,7 @@ impl ConstructionInfo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypecheckInfo {
-  pub(crate) signatures: HashMap<String, HashMap<String, FunctionSignature>>,
+  pub(crate) signatures: BTreeMap<String, BTreeMap<String, FunctionSignature>>,
   field_accesses: HashMap<AstId, FieldAccessInfo>,
   matches: HashMap<AstId, MatchInfo>,
   constructions: HashMap<AstId, ConstructionInfo>,
@@ -490,7 +490,7 @@ impl Checker {
           })?;
       }
     }
-    let mut signatures = HashMap::<_, HashMap<_, _>>::new();
+    let mut signatures = BTreeMap::<_, BTreeMap<_, _>>::new();
     for ((module, name), scheme) in self.schemes {
       signatures
         .entry(module)

@@ -28,9 +28,8 @@ pub use builtins::{
   HostError, Library, Trait,
 };
 pub use compiler::{
-  compile_executable_from_source, compile_executable_from_source_with_options,
-  compile_program_from_source, compile_program_from_source_with_options, CompileOptions,
-  CompiledProgram, Package,
+  compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,
+  Package,
 };
 pub use interpreter::{
   Accounted, Args, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
