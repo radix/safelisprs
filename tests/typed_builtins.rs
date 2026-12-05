@@ -191,3 +191,35 @@ fn typed_handlers_opt_in_to_retry_before_effects() {
   assert_eq!(once.run(3).unwrap_err(), "instruction limit exceeded");
   assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn compile_before_binding_typed_host_state() {
+  let declarations = safelisp::LibrarySpec::default()
+    .with_type(Point::type_spec())
+    .with_builtin(add_points_spec());
+  let source = "fn main [] -> Int\n  [host::add-points [list [new host::Point x:3]] 1]";
+  let main = ("main", "main");
+  assert!(compile_executable_from_source(
+    "fn main [] -> Int\n  [host::add-points 3 1]",
+    main,
+    &declarations
+  )
+  .is_err());
+  let package = compile_executable_from_source(source, main, &declarations).unwrap();
+
+  for initial in [2, 10] {
+    let total = Rc::new(Cell::new(initial));
+    let builtin = add_points(total.clone());
+    assert_eq!(builtin.spec(), &add_points_spec());
+    let library = Library::default()
+      .with_type(Point::type_spec())
+      .with_builtin(builtin);
+    let value = Interpreter::with_library(package.clone(), library)
+      .call_main()
+      .unwrap()
+      .run_until_done()
+      .unwrap();
+    assert_eq!(value, SLValue::Int(initial + 4));
+    assert_eq!(total.get(), initial + 4);
+  }
+}

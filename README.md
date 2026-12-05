@@ -446,6 +446,12 @@ let library = Library::default()
   ));
 ```
 
+For compilation before host state exists, register declarations in a `LibrarySpec`.
+Each `#[builtin]` factory supplies a matching `<rust_name>_spec()` function. For
+example, `LibrarySpec::default().with_builtin(add_offset_spec())` typechecks
+calls to `add_offset`. When running the package, register `add_offset(offset)`
+in the interpreter's `Library` with the actual capture.
+
 Builtin constructors also accept an owned function name, such as
 `format!("item-{field}")`. Register it in the `main` module to make it callable
 by its unqualified name from the script.

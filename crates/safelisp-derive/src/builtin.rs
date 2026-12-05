@@ -119,9 +119,14 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
   let arity = u16::try_from(params.len())
     .map_err(|_| syn::Error::new(ident.span(), "too many builtin parameters"))?;
   let attrs = std::mem::take(&mut function.attrs);
+  let cfg_attrs = attrs
+    .iter()
+    .filter(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
   let vis = std::mem::replace(&mut function.vis, syn::Visibility::Inherited);
   let handler = format_ident!("__safelisp_handler", span = Span::mixed_site());
   let factory = sig.ident.clone();
+  let spec = format_ident!("{}_spec", factory);
+  let spec_doc = format!("Return the compile-time declaration for [`{factory}`].");
   sig.ident = handler.clone();
   let on_handler_error = if restartable {
     quote!()
@@ -129,13 +134,18 @@ pub(crate) fn expand(attr: TokenStream, mut function: ItemFn) -> syn::Result<Tok
     quote!(.map_err(::safelisp::HostError::into_runtime))
   };
   Ok(quote! {
+    #(#cfg_attrs)*
+    #[doc = #spec_doc]
+    #vis fn #spec() -> ::safelisp::BuiltinSpec {
+      ::safelisp::BuiltinSpec::new(#module, #name, Some(#arity),
+        ::safelisp::sig(&[], vec![#(#params),*], None,
+          <#result_type as ::safelisp::SafelispValue>::sl_signature()))
+    }
+
     #(#attrs)*
     #vis fn #factory(#(#captures),*) -> ::safelisp::Builtin {
       #function
-      ::safelisp::Builtin::restartable_value(
-        #module, #name, Some(#arity),
-        ::safelisp::sig(&[], vec![#(#params),*], None,
-          <#result_type as ::safelisp::SafelispValue>::sl_signature()),
+      #spec().with_restartable_handler(
         move |#ctx, args| {
           let [#(#raw_args),*] = args else {
             return Err(format!("{}::{} expects {} arguments", #module, #name, #arity).into());

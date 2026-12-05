@@ -25,7 +25,7 @@ mod types;
 
 pub use builtins::{
   sig, Builtin, BuiltinSignature, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec,
-  CustomVariantSpec, HostError, Library, Trait,
+  CustomVariantSpec, HostError, HostLibrary, Library, LibrarySpec, Trait,
 };
 pub use compiler::{
   compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,

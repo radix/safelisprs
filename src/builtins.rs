@@ -1,6 +1,9 @@
 //! Builtin definitions and composable host libraries.
 
-use ::std::{borrow::Cow, sync::Arc};
+use ::std::{
+  borrow::{Borrow, Cow},
+  sync::Arc,
+};
 
 use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
 use crate::types::Signature;
@@ -56,6 +59,44 @@ pub struct BuiltinSpec {
   pub num_params: Option<u16>,
   /// Compile-time type signature for the builtin.
   pub signature: BuiltinSignature,
+}
+
+impl BuiltinSpec {
+  /// Declare a named builtin for compilation or for binding to a runtime handler.
+  pub fn new(
+    module: &'static str,
+    name: impl Into<Cow<'static, str>>,
+    num_params: Option<u16>,
+    signature: BuiltinSignature,
+  ) -> Self {
+    Self {
+      module,
+      name: name.into(),
+      num_params,
+      signature,
+    }
+  }
+
+  /// Bind an in-arena value handler. Errors end the current execution.
+  pub fn with_handler(
+    self,
+    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
+      + 'static,
+  ) -> Builtin {
+    self.with_restartable_handler(move |ctx, args| func(ctx, args).map_err(HostError::into_runtime))
+  }
+
+  /// Bind a handler that follows the retry contract of [`Builtin::restartable_value`].
+  pub fn with_restartable_handler(
+    self,
+    func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
+      + 'static,
+  ) -> Builtin {
+    Builtin {
+      spec: self,
+      func: BuiltinImpl::Sync(Arc::new(func)),
+    }
+  }
 }
 
 /// A field declared by a library-owned type constructor.
@@ -334,9 +375,7 @@ impl Builtin {
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
       + 'static,
   ) -> Self {
-    Self::restartable_value(module, name, num_params, signature, move |ctx, args| {
-      func(ctx, args).map_err(HostError::into_runtime)
-    })
+    BuiltinSpec::new(module, name, num_params, signature).with_handler(func)
   }
 
   /// Construct a host call that can retry with its original argument handles.
@@ -351,15 +390,7 @@ impl Builtin {
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
       + 'static,
   ) -> Self {
-    Builtin {
-      spec: BuiltinSpec {
-        module,
-        name: name.into(),
-        num_params,
-        signature,
-      },
-      func: BuiltinImpl::Sync(Arc::new(func)),
-    }
+    BuiltinSpec::new(module, name, num_params, signature).with_restartable_handler(func)
   }
 
   /// Construct a builtin whose callback into Safelisp can pause and resume
@@ -485,55 +516,40 @@ impl Builtin {
   }
 }
 
-#[derive(Clone, Default)]
-struct Builtins {
-  entries: Vec<Builtin>,
-}
-
-impl Builtins {
-  fn new() -> Self {
-    Self::default()
-  }
-
-  fn with_builtin(mut self, builtin: Builtin) -> Self {
-    self.entries.push(builtin);
-    self
-  }
-
-  fn iter(&self) -> impl Iterator<Item = &Builtin> {
-    self.entries.iter()
-  }
-
-  fn lookup(&self, module: &str, name: &str) -> Option<&Builtin> {
-    self
-      .entries
-      .iter()
-      .find(|b| b.spec.module == module && b.spec.name == name)
+impl Borrow<BuiltinSpec> for Builtin {
+  fn borrow(&self) -> &BuiltinSpec {
+    self.spec()
   }
 }
 
-/// A complete host library: custom Safelisp type declarations plus the builtin
-/// functions whose signatures and runtime behavior may depend on them.
+/// Host types, prelude imports and builtin entries used by the compiler.
+/// Use [`Library`] for executable handlers or [`LibrarySpec`] for declarations alone.
 #[derive(Clone)]
-pub struct Library {
-  builtins: Builtins,
+pub struct HostLibrary<B> {
+  builtins: Vec<B>,
   types: Vec<CustomTypeSpec>,
   prelude: Vec<(&'static str, Cow<'static, str>)>,
 }
 
-impl Library {
+/// A host library with executable handlers for the interpreter.
+pub type Library = HostLibrary<Builtin>;
+
+/// A compile-time host library that can be assembled before runtime captures exist.
+pub type LibrarySpec = HostLibrary<BuiltinSpec>;
+
+impl<B: Borrow<BuiltinSpec>> HostLibrary<B> {
   /// Create an empty library.
   pub fn new() -> Self {
     Self {
-      builtins: Builtins::new(),
+      builtins: Vec::new(),
       types: Vec::new(),
       prelude: Vec::new(),
     }
   }
 
   /// Register a builtin (builder style).
-  pub fn with_builtin(mut self, builtin: Builtin) -> Self {
-    self.builtins = self.builtins.with_builtin(builtin);
+  pub fn with_builtin(mut self, builtin: B) -> Self {
+    self.builtins.push(builtin);
     self
   }
 
@@ -555,9 +571,9 @@ impl Library {
   /// Add every builtin in `module` to the default lexical prelude.
   pub fn with_promoted_prelude(mut self, module: &str) -> Self {
     let promoted = self
-      .builtins()
-      .filter(|builtin| builtin.spec().module == module)
-      .map(|builtin| (builtin.spec().module, builtin.spec().name.clone()))
+      .builtin_specs()
+      .filter(|spec| spec.module == module)
+      .map(|spec| (spec.module, spec.name.clone()))
       .collect::<Vec<_>>();
     for entry in promoted {
       if !self.prelude.contains(&entry) {
@@ -568,16 +584,21 @@ impl Library {
   }
 
   /// Merge another library into this one, preserving declaration order.
-  pub fn merge(mut self, other: Library) -> Self {
-    self.builtins.entries.extend(other.builtins.entries);
+  pub fn merge(mut self, other: Self) -> Self {
+    self.builtins.extend(other.builtins);
     self.types.extend(other.types);
     self.prelude.extend(other.prelude);
     self
   }
 
   /// Iterate over all registered builtins.
-  pub fn builtins(&self) -> impl Iterator<Item = &Builtin> {
+  pub fn builtins(&self) -> impl Iterator<Item = &B> {
     self.builtins.iter()
+  }
+
+  /// Read builtin declarations in registration order.
+  pub fn builtin_specs(&self) -> impl Iterator<Item = &BuiltinSpec> {
+    self.builtins.iter().map(Borrow::borrow)
   }
 
   /// Iterate over all registered custom types.
@@ -593,10 +614,28 @@ impl Library {
       .map(|(module, name)| (*module, name.as_ref()))
       .collect()
   }
+}
+
+impl Library {
+  /// Keep this library's compile-time declarations and discard its handlers.
+  pub fn into_spec(self) -> LibrarySpec {
+    LibrarySpec {
+      builtins: self
+        .builtins
+        .into_iter()
+        .map(|builtin| builtin.spec)
+        .collect(),
+      types: self.types,
+      prelude: self.prelude,
+    }
+  }
 
   /// Look up a builtin by `(module, name)`.
   pub(crate) fn lookup_builtin(&self, module: &str, name: &str) -> Option<&Builtin> {
-    self.builtins.lookup(module, name)
+    self
+      .builtins
+      .iter()
+      .find(|b| b.spec.module == module && b.spec.name == name)
   }
 }
 
@@ -605,6 +644,12 @@ impl Default for Library {
     std::library()
       .merge(rand::library())
       .with_promoted_prelude("std")
+  }
+}
+
+impl Default for LibrarySpec {
+  fn default() -> Self {
+    Library::default().into_spec()
   }
 }
 
