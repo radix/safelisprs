@@ -45,13 +45,13 @@ fn default_library_merges_std_and_rand_libraries() {
   let expected_builtins = std_library
     .builtins()
     .chain(rand_library.builtins())
-    .map(|builtin| (builtin.spec().module, builtin.spec().name))
+    .map(|builtin| (builtin.spec().module, builtin.spec().name.as_ref()))
     .collect::<Vec<_>>();
   let default_library = Library::default();
   assert_eq!(
     default_library
       .builtins()
-      .map(|builtin| (builtin.spec().module, builtin.spec().name))
+      .map(|builtin| (builtin.spec().module, builtin.spec().name.as_ref()))
       .collect::<Vec<_>>(),
     expected_builtins
   );

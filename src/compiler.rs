@@ -997,9 +997,9 @@ fn compile_modules_from_source(
   let module_symbols = library
     .builtins()
     .filter(|builtin| builtin.spec().module == "main")
-    .map(|builtin| builtin.spec().name)
+    .map(|builtin| builtin.spec().name.as_ref())
     .collect::<Vec<_>>();
-  let asts = resolve_module_names("main", &asts, library.prelude(), &module_symbols)?;
+  let asts = resolve_module_names("main", &asts, &library.prelude(), &module_symbols)?;
   let checked =
     crate::typecheck::typecheck(asts, library).map_err(|error| error.render(module_source))?;
   Ok(vec![compile_resolved_module("main", &checked, library)?])
@@ -1091,7 +1091,7 @@ fn inject_builtin_specs(
         &mut modules.last_mut().unwrap().functions
       }
     };
-    if module.iter().any(|(name, _)| name == spec.name) {
+    if module.iter().any(|(name, _)| name == spec.name.as_ref()) {
       return Err(format!(
         "Builtin {}.{} collides with an existing function",
         spec.module, spec.name

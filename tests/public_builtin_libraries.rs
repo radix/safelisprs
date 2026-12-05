@@ -41,3 +41,44 @@ fn builtin_libraries_and_rng_allocator_are_public() {
   let result = execution.run_until_done().unwrap();
   assert!(matches!(result, SLValue::Int(1..=20)), "{result:?}");
 }
+
+#[test]
+fn owned_builtin_names_resolve_and_dispatch() {
+  fn field(module: &'static str, field: &str, value: i64) -> Builtin {
+    Builtin::contextual_value(
+      module,
+      format!("item-{field}"),
+      Some(0),
+      sig(&[], vec![], None, Signature::Int),
+      move |_, _| Ok(Value::Int(value)),
+    )
+  }
+  let library = safelisp::Library::default()
+    .with_builtin(field("main", "force", 2))
+    .with_builtin(field("host", "bonus", 3))
+    .with_promoted_prelude("host");
+  let main = ("main", "main");
+  let package = compile_executable_from_source(
+    "fn main [] -> Int\n  [+ [item-force] [+ [item-bonus] [host::item-bonus]]]",
+    main,
+    &library,
+  )
+  .unwrap();
+  assert!(
+    compile_executable_from_source("fn main [] -> String\n  [item-force]", main, &library).is_err()
+  );
+  assert!(compile_executable_from_source(
+    "fn item-force [] -> Int\n  0\nfn main [] -> Int\n  [item-force]",
+    main,
+    &library
+  )
+  .is_err());
+  assert_eq!(
+    Interpreter::with_library(package, library)
+      .call_main()
+      .unwrap()
+      .run_until_done()
+      .unwrap(),
+    SLValue::Int(8)
+  );
+}
