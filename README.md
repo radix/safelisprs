@@ -9,29 +9,34 @@ layout 🤮. It's also statically typed.
 
 ## Rust API
 
-Safelisp is primarily exposed as a Rust library. Build a `Library` of your
-custom host builtins, then you can compile source to bytecode and execute the
-bytecode.
+Register a Rust function in a `Library`, compile a script against it, then supply
+the host state when running the script.
 
 ```rust
-use safelisp::{builtin, compile_executable_from_source, HostError, Interpreter, Library, SLValue};
+use std::{cell::Cell, rc::Rc};
+use safelisp::{Capture, HostError, Interpreter, Library, Package, SLValue};
 
-#[builtin(module = "host")]
-fn square(n: i64) -> Result<i64, HostError> {
-  n.checked_mul(n).ok_or_else(|| "square overflow".into())
+struct Counter(Cell<i64>);
+
+fn increment(counter: Capture<Counter>, by: i64) -> Result<i64, HostError> {
+  let next = counter.0.get().checked_add(by).ok_or("counter overflow")?;
+  counter.0.set(next);
+  Ok(next)
 }
 
-let source = r#"
-fn main [] -> Int
-  [host::square 12]
-"#;
-let library = Library::default().with_builtin(square());
-let package = compile_executable_from_source(source, ("main", "main"), &library)?;
-let interpreter = Interpreter::with_library(package, library);
-let mut execution = interpreter.call_main()?;
+let library = Library::new().with_builtin(("host", "increment", increment));
+let mut package = Package::compile("fn main [] -> Int\n  [host::increment 3]", &library)?;
+package.set_entry_point(("main", "main"))?;
 
-assert_eq!(execution.run_until_done()?, SLValue::Int(144));
+let counter = Rc::new(Counter(Cell::new(10)));
+let mut vm = Interpreter::with_library(package, library);
+vm.set_shared_capture(counter.clone());
+assert_eq!(vm.call_main()?.run_until_done()?, SLValue::Int(13));
+assert_eq!(counter.0.get(), 13);
 ```
+
+The inferred script signature is `host::increment(Int) -> Int`. The same library
+can compile scripts before a counter exists and run them with different counters.
 
 ### Instruction Count Limits
 
@@ -433,30 +438,52 @@ before calling `Interpreter::call_main`.
 
 ### Builtin Host Functions
 
-Host functions are registered in a `Library`. Their signatures participate in
-compile-time type checking, while their Rust handlers run at interpretation
-time.
+Pass `(module, name, handler)` to `Library::with_builtin` to register an ordinary
+Rust function or closure. Each `SafelispValue` argument contributes a script
+parameter. The handler returns `Result<T, HostError>` for a `T: SafelispValue`.
+This form works with the `derive` feature disabled and also accepts types that
+derive `SafelispValue` when the feature is enabled.
+
+An owned function name and a closure let a library bind metadata when it
+registers a function. This example gives scripts a typed, zero-argument function
+for each field. Each invocation reads the values for the current item.
 
 ```rust
-let library = Library::default()
-  .with_builtin(Builtin::binary(
-    "host",
-    "clamp-min",
-    sig(&[], vec![Signature::Int, Signature::Int], None, Signature::Int),
-    |value, minimum| match (value, minimum) {
-      (Value::Int(value), Value::Int(minimum)) => Ok(Value::Int(value.max(minimum))),
-      (value, minimum) => Err(format!(
-        "clamp-min expected [Int, Int], got [{}, {}]",
-        value.type_name(),
-        minimum.type_name(),
-      ).into()),
+struct Fields(Vec<i64>);
+
+let mut library = Library::new();
+for (index, field) in ["weight", "price"].into_iter().enumerate() {
+  library = library.with_builtin((
+    "main",
+    format!("item-{field}"),
+    move |fields: Capture<Fields>| {
+      fields.0.get(index).copied().ok_or_else(|| "item field unavailable".into())
     },
   ));
+}
+// After compiling with this library and creating the interpreter:
+vm.set_capture(Fields(vec![2, 12])); // [item-price] returns 12
 ```
 
-Builtin constructors also accept an owned function name, such as
-`format!("item-{field}")`. Register it in the `main` module to make it callable
-by its unqualified name from the script.
+- A `Capture<T>` argument can appear in any position. Use `set_capture(value)` to
+  give the interpreter ownership or `set_shared_capture(rc)` for an existing
+  `Rc<T>`. Each capture is keyed by its exact Rust type. Use distinct newtypes
+  for different roles that share an underlying type. A missing capture produces
+  a runtime error before the handler runs.
+- Each execution keeps the bindings in effect when `call_main`, `call_main_with`,
+  or `call_value` creates it. Rebinding a type affects future executions.
+  Interior mutation through `Cell` or `RefCell` is visible to everyone sharing
+  that value. Host-owned captures are outside the guest memory budget.
+- A first `&HostCtx` or `&mut HostCtx` gives access to VM operations such as
+  `consume_instructions`. Argument decoding can pause and retry before calling
+  the handler. A handler error ends the execution unless the registration uses
+  `Restartable(handler)` and the error is `HostError::OutOfInstructions`.
+  A restartable handler must charge before committing effects. Errors encoding
+  the result are terminal because the handler may already have committed effects.
+- Typed handlers accept up to six arguments, including captures, plus the optional
+  context. Raw `Builtin` constructors support variadic and polymorphic signatures,
+  borrowed VM values, and resumable guest callbacks. Existing `#[builtin]`
+  factories can also be registered with `with_builtin`.
 
 Safelisp ships with a default host library containing these prelude functions:
 
