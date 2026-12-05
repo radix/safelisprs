@@ -423,6 +423,14 @@ block
 A `bind` expression evaluates to the entire tuple value; in a `Void` function
 that value is discarded. The number of patterns must match the tuple's arity.
 
+### Inspecting named functions
+
+Use `Package::compile` to typecheck and link the source. Look up any declared
+function with `package.function_signature(("main", "describe"))` to inspect its
+parameters, return type and generic bounds. A missing name returns `None`.
+Select the function to run with `package.set_entry_point(("main", "describe"))`
+before calling `Interpreter::call_main`.
+
 ### Builtin Host Functions
 
 Host functions are registered in a `Library`. Their signatures participate in

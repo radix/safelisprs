@@ -31,6 +31,7 @@ fn package_with_main_function(function: LinkedFunction) -> Package {
       vec![("main".to_string(), Callable::Function(function))],
     )],
     main: Some((0, 0)),
+    ..Package::default()
   }
 }
 
@@ -67,6 +68,7 @@ fn test_interpret_identity() {
       ],
     )],
     main: Some((0, 1)),
+    ..Package::default()
   };
   let interp = Interpreter::new(pkg);
   let mut exec = interp.call_main().unwrap();
@@ -395,6 +397,7 @@ fn closure_bytecode() {
       ],
     )],
     main: Some((0, 1)),
+    ..Package::default()
   };
 
   let interp = Interpreter::new(pkg);
@@ -818,6 +821,7 @@ fn partial_apply_then_call_dynamic_binds_pre_bound_args() {
       ],
     )],
     main: Some((0, 1)),
+    ..Package::default()
   };
   let interp = Interpreter::new(pkg);
   let mut exec = interp.call_main().unwrap();
@@ -1747,6 +1751,7 @@ fn list_first_class_as_callable_value() {
       ),
     ],
     main: Some((0, 0)),
+    ..Package::default()
   };
   let interp = Interpreter::new(pkg);
   let mut exec = interp.call_main().unwrap();
