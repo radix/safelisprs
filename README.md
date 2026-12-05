@@ -482,8 +482,7 @@ vm.set_capture(Fields(vec![2, 12])); // [item-price] returns 12
   the result are terminal because the handler may already have committed effects.
 - Typed handlers accept up to six arguments, including captures, plus the optional
   context. Raw `Builtin` constructors support variadic and polymorphic signatures,
-  borrowed VM values, and resumable guest callbacks. Existing `#[builtin]`
-  factories can also be registered with `with_builtin`.
+  borrowed VM values, and resumable guest callbacks.
 
 Safelisp ships with a default host library containing these prelude functions:
 

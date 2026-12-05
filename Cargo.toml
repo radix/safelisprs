@@ -11,7 +11,7 @@ authors = ["Christopher Armstrong <radix@twistedmatrix.com>"]
 
 [features]
 default = ["derive"]
-# Macros for typed host builtins and Rust-to-Safelisp value conversion.
+# Derive Rust-to-Safelisp value conversions for structs and enums.
 derive = ["dep:safelisp-derive"]
 
 [dependencies]

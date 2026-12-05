@@ -41,6 +41,3 @@ pub use types::{FunctionSignature, QualifiedTypeName, SafelispType, SafelispValu
 // `use safelisp::SafelispValue;` brings both into scope.
 #[cfg(feature = "derive")]
 pub use safelisp_derive::SafelispValue;
-
-#[cfg(feature = "derive")]
-pub use safelisp_derive::builtin;
