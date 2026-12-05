@@ -51,7 +51,7 @@ fn inferred_signature_and_capture_match_the_runtime_call() {
   let lib = library();
   let spec = lib.builtins().last().unwrap().spec();
   assert_eq!(
-    (spec.module, spec.name, spec.num_params),
+    (spec.module, spec.name.as_ref(), spec.num_params),
     ("host", "add-points", Some(2))
   );
   assert_eq!(

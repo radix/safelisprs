@@ -454,6 +454,10 @@ let library = Library::default()
   ));
 ```
 
+Builtin constructors also accept an owned function name, such as
+`format!("item-{field}")`. Register it in the `main` module to make it callable
+by its unqualified name from the script.
+
 Safelisp ships with a default host library containing these prelude functions:
 
 - arithmetic and equality: `+`, `-`, `*`, `/`, `==`, `!=`
