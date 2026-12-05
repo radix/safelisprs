@@ -50,7 +50,7 @@ impl fmt::Display for QualifiedTypeName {
   }
 }
 
-/// A host-authored Safelisp type expression used in function signatures.
+/// A Safelisp type expression used in function signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signature {
   /// The integer type.
@@ -74,6 +74,15 @@ pub enum Signature {
     /// Parameter types accepted by the callable.
     params: Vec<Signature>,
     /// Return type produced by the callable.
+    ret: Box<Signature>,
+  },
+  /// A callable with fixed parameters followed by any number of rest arguments.
+  VariadicFn {
+    /// Fixed parameter types.
+    params: Vec<Signature>,
+    /// Type of each extra argument.
+    rest: Box<Signature>,
+    /// Return type.
     ret: Box<Signature>,
   },
   /// A user-defined or library-defined named type.
