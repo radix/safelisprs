@@ -1,12 +1,12 @@
 use std::fmt;
 
-use crate::builtins::{CustomTypeSpec, HostError};
+use crate::builtins::{CustomTypeSpec, HostError, Trait};
 use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
 
 pub(crate) const SOURCE_MODULE: &str = "main";
 
 /// A type name qualified by the module that declares it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QualifiedTypeName {
   module: String,
   name: String,
@@ -50,8 +50,21 @@ impl fmt::Display for QualifiedTypeName {
   }
 }
 
-/// A host-authored Safelisp type expression used in function signatures.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The declared types and generic bounds of a Safelisp function.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionSignature {
+  /// Generic type variables and their required trait bounds.
+  pub type_vars: Vec<(String, Vec<Trait>)>,
+  /// Fixed positional parameter types.
+  pub params: Vec<Signature>,
+  /// Variadic rest parameter type, if the function accepts extra arguments.
+  pub rest: Option<Signature>,
+  /// Return type of the function.
+  pub ret: Signature,
+}
+
+/// A Safelisp type expression used in function signatures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signature {
   /// The integer type.
   Int,
@@ -74,6 +87,15 @@ pub enum Signature {
     /// Parameter types accepted by the callable.
     params: Vec<Signature>,
     /// Return type produced by the callable.
+    ret: Box<Signature>,
+  },
+  /// A callable with fixed parameters followed by any number of rest arguments.
+  VariadicFn {
+    /// Fixed parameter types.
+    params: Vec<Signature>,
+    /// Type of each extra argument.
+    rest: Box<Signature>,
+    /// Return type.
     ret: Box<Signature>,
   },
   /// A user-defined or library-defined named type.

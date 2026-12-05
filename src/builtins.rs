@@ -3,7 +3,7 @@
 use ::std::sync::Arc;
 
 use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
-use crate::types::Signature;
+use crate::types::{FunctionSignature, Signature};
 
 /// Deterministic random-number builtins and value construction.
 pub mod rand;
@@ -11,7 +11,7 @@ pub mod rand;
 pub mod std;
 
 /// A type-class-style bound that a generic builtin type variable can require.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Trait {
   /// Values support addition through the `+` builtin.
   Add,
@@ -31,19 +31,6 @@ pub enum Trait {
   Slice,
 }
 
-/// The type signature of a builtin function.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltinSignature {
-  /// Generic type variables and their required trait bounds.
-  pub type_vars: Vec<(String, Vec<Trait>)>,
-  /// Fixed positional parameter types.
-  pub params: Vec<Signature>,
-  /// Variadic rest parameter type, if the builtin accepts extra arguments.
-  pub rest: Option<Signature>,
-  /// Return type of the builtin.
-  pub ret: Signature,
-}
-
 /// A compile-time description of a builtin: which module/name it lives in and
 /// how many arguments it takes. `num_params` is `None` for variadic builtins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +42,7 @@ pub struct BuiltinSpec {
   /// Fixed argument count, or `None` for a variadic builtin.
   pub num_params: Option<u16>,
   /// Compile-time type signature for the builtin.
-  pub signature: BuiltinSignature,
+  pub signature: FunctionSignature,
 }
 
 /// A field declared by a library-owned type constructor.
@@ -147,14 +134,14 @@ fn custom_fields(fields: Vec<(&'static str, Signature)>) -> Vec<CustomFieldSpec>
     .collect()
 }
 
-/// Construct a [`BuiltinSignature`] from borrowed type-variable metadata.
+/// Construct a [`FunctionSignature`] from borrowed type-variable metadata.
 pub fn sig(
   type_vars: &[(&str, &[Trait])],
   params: Vec<Signature>,
   rest: Option<Signature>,
   ret: Signature,
-) -> BuiltinSignature {
-  BuiltinSignature {
+) -> FunctionSignature {
+  FunctionSignature {
     type_vars: type_vars
       .iter()
       .map(|(name, bounds)| ((*name).to_string(), bounds.to_vec()))
@@ -313,7 +300,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<SLVal<'gc>, HostError>
       + 'static,
   ) -> Self {
@@ -330,7 +317,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
       + 'static,
   ) -> Self {
@@ -347,7 +334,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<Value<'gc>, HostError>
       + 'static,
   ) -> Self {
@@ -371,7 +358,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), HostError>
       + 'static,
     resume: impl for<'gc, 'call> Fn(
@@ -398,7 +385,7 @@ impl Builtin {
     module: &'static str,
     name: &'static str,
     num_params: Option<u16>,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     start: impl for<'gc, 'call> Fn(&mut HostCtx<'gc, 'call>, &[Value<'gc>]) -> Result<(), HostError>
       + 'static,
     resume: impl for<'gc, 'call> Fn(
@@ -425,7 +412,7 @@ impl Builtin {
   pub fn unary(
     module: &'static str,
     name: &'static str,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc> Fn(Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
@@ -445,7 +432,7 @@ impl Builtin {
   pub fn binary(
     module: &'static str,
     name: &'static str,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc> Fn(Value<'gc>, Value<'gc>) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {
@@ -468,7 +455,7 @@ impl Builtin {
   pub fn variadic(
     module: &'static str,
     name: &'static str,
-    signature: BuiltinSignature,
+    signature: FunctionSignature,
     func: impl for<'gc> Fn(&[Value<'gc>]) -> Result<Value<'gc>, HostError> + 'static,
   ) -> Self {
     Builtin {

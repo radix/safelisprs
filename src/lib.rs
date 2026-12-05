@@ -24,8 +24,8 @@ mod typecheck;
 mod types;
 
 pub use builtins::{
-  sig, Builtin, BuiltinSignature, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec,
-  CustomVariantSpec, HostError, Library, Trait,
+  sig, Builtin, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec, CustomVariantSpec,
+  HostError, Library, Trait,
 };
 pub use compiler::{
   compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,
@@ -35,7 +35,7 @@ pub use interpreter::{
   Accounted, Args, CellContents, EnumInstance, Execution, HostCtx, HostPoll, Interpreter,
   MemoryReservation, Partial, SLVal, SLValue, Status, StructInstance, Value,
 };
-pub use types::{QualifiedTypeName, SafelispType, SafelispValue, Signature};
+pub use types::{FunctionSignature, QualifiedTypeName, SafelispType, SafelispValue, Signature};
 
 // Re-export the derive macro under the same name as the trait, so a single
 // `use safelisp::SafelispValue;` brings both into scope.
