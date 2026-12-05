@@ -45,7 +45,7 @@ impl Default for CompileOptions {
   }
 }
 
-/// Linked Safelisp bytecode with checked function signatures and an optional entry point.
+/// A compiled Safelisp package which may have an entry point that can be called by an interpreter.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Package {
   pub(crate) modules: LinkedModules,
