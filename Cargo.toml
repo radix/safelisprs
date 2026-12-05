@@ -14,6 +14,14 @@ default = ["derive"]
 # Derive Rust-to-Safelisp value conversions for structs and enums.
 derive = ["dep:safelisp-derive"]
 
+[[test]]
+name = "derive_value"
+required-features = ["derive"]
+
+[[test]]
+name = "typed_builtins"
+required-features = ["derive"]
+
 [dependencies]
 serde = { version = "1.0", features = ["rc"] }
 serde_derive = "1.0"

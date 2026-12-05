@@ -17,7 +17,9 @@ use syn::{
 /// for the integer and float primitives, `bool`, `String`, `()`, `Box<T>`, and
 /// `Vec<T>`.
 ///
-/// ```rust,ignore
+/// Give each positional field a Safelisp name using `#[safelisp(field = "name")]`.
+///
+/// ```rust
 /// use safelisp::SafelispValue;
 ///
 /// #[derive(SafelispValue)]
@@ -33,6 +35,18 @@ use syn::{
 ///     #[safelisp(field = "count")] u8,
 ///     #[safelisp(field = "dice")] Box<Dice>,
 ///   ),
+/// }
+/// ```
+///
+/// Omitting the annotation on a positional field is a compile error:
+///
+/// ```compile_fail
+/// use safelisp::SafelispValue;
+///
+/// #[derive(SafelispValue)]
+/// #[safelisp(module = "arp")]
+/// enum Bad {
+///   V(u8),
 /// }
 /// ```
 #[proc_macro_derive(SafelispValue, attributes(safelisp))]
