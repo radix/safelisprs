@@ -882,16 +882,13 @@ impl Checker {
   ) -> Result<Type, TypeError> {
     match path {
       [name, variant] if name == OPTION_NAME => {
-        return self.infer_option(env, type_vars, ast_id, variant, fields);
+        self.infer_option(env, type_vars, ast_id, variant, fields)
       }
       [module, name, variant] if module == OPTION_MODULE && name == OPTION_NAME => {
-        return self.infer_option(env, type_vars, ast_id, variant, fields);
+        self.infer_option(env, type_vars, ast_id, variant, fields)
       }
-      _ => {}
-    }
-    match path.len() {
-      1 => {
-        let type_name = QualifiedTypeName::source(path[0].clone());
+      [name] => {
+        let type_name = QualifiedTypeName::source(name.clone());
         let struct_ = self.struct_def(&type_name)?;
         self.check_construction_fields(
           env,
@@ -906,16 +903,12 @@ impl Checker {
           .insert(ast_id, ConstructionInfo::Struct(type_name.clone()));
         Ok(Type::Struct(type_name))
       }
-      2 => {
-        // Ambiguous between a source enum variant `main::path[0]::path[1]`
-        // and a library struct `path[0]::path[1]`. Resolve with source-enum
-        // precedence: if `main::path[0]` is an enum, a matching variant wins;
-        // otherwise fall back to a library struct. When the source enum exists
-        // but lacks the variant, prefer the "unknown variant" error over the
-        // "unknown struct" error (unless a library struct actually matches).
-        let source_enum = QualifiedTypeName::source(path[0].clone());
+      [name, variant_name] => {
+        // Prefer a source enum variant to a library struct with the same path.
+        // If neither matches, report the missing variant when the source enum exists.
+        let source_enum = QualifiedTypeName::source(name.clone());
         if let Ok(enum_) = self.enum_def(&source_enum) {
-          if let Some(variant) = enum_.variants.iter().find(|v| v.name == path[1]) {
+          if let Some(variant) = enum_.variants.iter().find(|v| v.name == *variant_name) {
             let variant = variant.clone();
             self.check_construction_fields(
               env,
@@ -935,7 +928,7 @@ impl Checker {
             return Ok(Type::Enum(source_enum));
           }
         }
-        let host_struct = QualifiedTypeName::new(path[0].clone(), path[1].clone());
+        let host_struct = QualifiedTypeName::new(name.clone(), variant_name.clone());
         match self.struct_def(&host_struct) {
           Ok(struct_) => {
             self.check_construction_fields(
@@ -952,23 +945,21 @@ impl Checker {
             Ok(Type::Struct(host_struct))
           }
           Err(_) if self.types.contains_key(&source_enum) => Err(TypeError::new(format!(
-            "unknown variant `{}` for enum `{source_enum}`",
-            path[1]
+            "unknown variant `{variant_name}` for enum `{source_enum}`"
           ))),
           Err(other) => Err(other),
         }
       }
-      3 => {
-        let type_name = QualifiedTypeName::new(path[0].clone(), path[1].clone());
+      [module, name, variant_name] => {
+        let type_name = QualifiedTypeName::new(module.clone(), name.clone());
         let enum_ = self.enum_def(&type_name)?;
         let variant = enum_
           .variants
           .iter()
-          .find(|candidate| candidate.name == path[2])
+          .find(|candidate| candidate.name == *variant_name)
           .ok_or_else(|| {
             TypeError::new(format!(
-              "unknown variant `{}` for enum `{type_name}`",
-              path[2]
+              "unknown variant `{variant_name}` for enum `{type_name}`"
             ))
           })?
           .clone();

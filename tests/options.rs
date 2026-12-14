@@ -15,7 +15,7 @@ fn preserve-annotation [x: T] -> [Option T]
 fn main [] -> [Tuple Int String Int]
   let nested [new Option::Some value:[new Option::None]]
   let inner [fallback nested [new Option::Some value:7]]
-  [Tuple [fallback [new Option::Some value:42] 0]
+  [Tuple [fallback [new std::Option::Some value:42] 0]
          [fallback [preserve-annotation "works"] "bad"]
          [fallback inner 9]]
 "#;
