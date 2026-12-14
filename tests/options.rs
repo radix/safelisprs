@@ -1,4 +1,4 @@
-use safelisp::{Interpreter, Library, Package, SLValue};
+use safelisp::{CustomTypeSpec, Interpreter, Library, Package, SLValue};
 
 #[test]
 fn option_payloads_can_be_generic_and_nested_without_a_host_library() {
@@ -58,4 +58,8 @@ fn rejects_ill_typed_options() {
     let err = Package::compile(source, &Library::new()).unwrap_err();
     assert!(err.contains(needle), "{err}");
   }
+
+  let library = Library::new().with_type(CustomTypeSpec::struct_("host", "Option", vec![]));
+  let err = Package::compile("fn main [] -> Int\n  0", &library).unwrap_err();
+  assert!(err.contains("reserved type constructor name"), "{err}");
 }

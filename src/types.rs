@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, sync::OnceLock};
 
 use crate::builtins::{CustomTypeSpec, HostError, Trait};
 use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
@@ -8,16 +8,19 @@ pub(crate) const OPTION_MODULE: &str = "std";
 pub(crate) const OPTION_NAME: &str = "Option";
 pub(crate) const OPTION_PAYLOAD: &str = "T";
 
-/// The runtime enum shape, shared by every specialization of `[Option T]`.
-pub(crate) fn option_type_spec() -> CustomTypeSpec {
-  CustomTypeSpec::enum_(
-    OPTION_MODULE,
-    OPTION_NAME,
-    vec![
-      ("None", vec![]),
-      ("Some", vec![("value", Signature::var(OPTION_PAYLOAD))]),
-    ],
-  )
+/// Type definitions the language provides even without a host library.
+pub(crate) fn intrinsic_type_definitions() -> &'static [CustomTypeSpec] {
+  static DEFINITIONS: OnceLock<[CustomTypeSpec; 1]> = OnceLock::new();
+  DEFINITIONS.get_or_init(|| {
+    [CustomTypeSpec::enum_(
+      OPTION_MODULE,
+      OPTION_NAME,
+      vec![
+        ("None", vec![]),
+        ("Some", vec![("value", Signature::var(OPTION_PAYLOAD))]),
+      ],
+    )]
+  })
 }
 
 /// A type name qualified by the module that declares it.
@@ -426,7 +429,7 @@ impl<T: SafelispValue> SafelispValue for Option<T> {
       .ok_or("Option conversion depth limit exceeded")?;
     ctx.consume_instructions(1)?;
     let instance = ctx.enum_instance(&value, OPTION_MODULE, OPTION_NAME)?;
-    // Variant indices follow the order in `option_type_spec`.
+    // Variant indices follow the `Option` definition in `intrinsic_type_definitions`.
     match (instance.variant, instance.fields.as_slice()) {
       (0, []) => Ok(None),
       (1, [value]) => Ok(Some(T::from_value_with_depth(ctx, *value, next)?)),

@@ -9,8 +9,7 @@ use crate::parser::{
   MatchArm, MatchPattern, ResolvedName, Span, Struct as StructAst, TypeAst, TypeNameAst, AST,
 };
 use crate::types::{
-  option_type_spec, FunctionSignature, QualifiedTypeName, Signature, OPTION_MODULE, OPTION_NAME,
-  OPTION_PAYLOAD,
+  FunctionSignature, QualifiedTypeName, Signature, OPTION_MODULE, OPTION_NAME, OPTION_PAYLOAD,
 };
 
 pub type TvRef = Rc<RefCell<TypeVar>>;
@@ -352,9 +351,17 @@ struct Checker {
 impl Checker {
   fn new(library: &Library) -> Result<Self, TypeError> {
     let mut checker = Self::empty();
-    checker.insert_type(&option_type_spec())?;
-    for type_ in library.types() {
-      checker.insert_custom_type(type_)?;
+    if let Some(type_) = library
+      .types()
+      .find(|type_| is_reserved_type_constructor(type_.name))
+    {
+      return Err(TypeError::new(format!(
+        "`{}` is a reserved type constructor name",
+        type_.name
+      )));
+    }
+    for type_ in library.type_definitions() {
+      checker.insert_type(type_)?;
     }
     for builtin in library.builtins() {
       let scheme = checker.scheme_from_builtin(&builtin.spec().signature)?;
@@ -380,16 +387,6 @@ impl Checker {
       next_var: 0,
       inference_vars: Vec::new(),
     }
-  }
-
-  fn insert_custom_type(&mut self, type_: &CustomTypeSpec) -> Result<(), TypeError> {
-    if is_reserved_type_constructor(type_.name) {
-      return Err(TypeError::new(format!(
-        "`{}` is a reserved type constructor name",
-        type_.name
-      )));
-    }
-    self.insert_type(type_)
   }
 
   fn insert_type(&mut self, type_: &CustomTypeSpec) -> Result<(), TypeError> {
