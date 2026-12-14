@@ -3,8 +3,8 @@ use std::collections::HashSet;
 #[cfg(test)]
 use crate::parser::TypeAst;
 use crate::parser::{
-  try_map_ast_children, ASTKind, BindingId, Function, MatchArm, MatchPattern, ResolvedName, Span,
-  AST,
+  nested_function_group_end, try_map_ast_children, ASTKind, BindingId, Function, MatchArm,
+  MatchPattern, ResolvedName, Span, AST,
 };
 use crate::resolver::resolve_module_names;
 
@@ -524,22 +524,6 @@ fn recursive_binding(
   bindings
     .iter()
     .find(|candidate| candidate.source_name.binding == binding)
-}
-
-fn nested_function_group_end(expressions: &[AST], start: usize) -> usize {
-  let mut names = HashSet::new();
-  let mut end = start;
-  while let Some(AST {
-    kind: ASTKind::DefineFn(function),
-    ..
-  }) = expressions.get(end)
-  {
-    if !names.insert(function.name.as_str()) {
-      break;
-    }
-    end += 1;
-  }
-  end
 }
 
 fn closure_expr(

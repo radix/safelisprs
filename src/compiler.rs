@@ -828,39 +828,31 @@ impl<'module, 'types> FunctionCompiler<'module, 'types> {
           .ok_or_else(|| format!("construction has no typechecking information: {ast:?}"))?;
         let type_name = info.type_name();
         let (module, name) = (type_name.module().to_string(), type_name.name().to_string());
-        match info {
-          ConstructionInfo::Struct(_) => {
-            let field_names = self.module.struct_def(&module, &name)?.fields.clone();
-            for field_name in field_names {
-              let expression = fields
-                .iter()
-                .find(|(field, _)| field == &field_name)
-                .map(|(_, expression)| expression)
-                .ok_or_else(|| {
-                  format!("missing initializer for field `{field_name}` of `{name}`")
-                })?;
-              self.compile_expr(expression)?;
-            }
-            self.emit(Instruction::NewStruct((module, name)));
-          }
+        let (field_names, label, instruction) = match info {
+          ConstructionInfo::Struct(_) => (
+            &self.module.struct_def(&module, &name)?.fields,
+            name.clone(),
+            Instruction::NewStruct((module, name)),
+          ),
           ConstructionInfo::Enum { variant, .. } => {
             let (variant_index, variant_def) = self.module.enum_variant(&module, &name, variant)?;
-            let field_names = variant_def.fields.clone();
-            for field_name in field_names {
-              let expression = fields
-                .iter()
-                .find(|(field, _)| field == &field_name)
-                .map(|(_, expression)| expression)
-                .ok_or_else(|| {
-                  format!(
-                    "missing initializer for field `{field_name}` of `{module}::{name}::{variant}`"
-                  )
-                })?;
-              self.compile_expr(expression)?;
-            }
-            self.emit(Instruction::NewEnum((module, name), variant_index));
+            (
+              &variant_def.fields,
+              format!("{module}::{name}::{variant}"),
+              Instruction::NewEnum((module, name), variant_index),
+            )
           }
+        };
+        // The VM reads fields in declaration order, regardless of initializer order.
+        for field_name in field_names {
+          let expression = fields
+            .iter()
+            .find(|(field, _)| field == field_name)
+            .map(|(_, expression)| expression)
+            .ok_or_else(|| format!("missing initializer for field `{field_name}` of `{label}`"))?;
+          self.compile_expr(expression)?;
         }
+        self.emit(instruction);
       }
       ASTKind::NewTuple(elements) => {
         for element in elements {
@@ -1072,28 +1064,14 @@ fn inject_library_types(
   for type_ in library.type_definitions() {
     let type_module = type_.module;
     let type_name = type_.name;
-    let module = modules
-      .iter_mut()
-      .find(|module| module.name == type_module)
-      .map(|module| &mut module.types);
-    let module = match module {
-      Some(types) => types,
-      None => {
-        modules.push(CompiledModule {
-          name: type_module.to_string(),
-          functions: vec![],
-          types: vec![],
-        });
-        &mut modules.last_mut().unwrap().types
-      }
-    };
-    if module.iter().any(|existing| existing.name == type_name) {
+    let types = &mut module_for(&mut modules, type_module).types;
+    if types.iter().any(|existing| existing.name == type_name) {
       return Err(format!(
         "Library type {}.{} collides with an existing type",
         type_module, type_name
       ));
     }
-    module.push(type_def_from_custom(type_));
+    types.push(type_def_from_custom(type_));
   }
   Ok(modules)
 }
@@ -1108,30 +1086,32 @@ fn inject_builtin_specs(
 ) -> Result<CompiledModules, String> {
   for builtin in library.builtins() {
     let spec = builtin.spec();
-    let module = modules
-      .iter_mut()
-      .find(|module| module.name == spec.module)
-      .map(|module| &mut module.functions);
-    let module = match module {
-      Some(funcs) => funcs,
-      None => {
-        modules.push(CompiledModule {
-          name: spec.module.to_string(),
-          functions: vec![],
-          types: vec![],
-        });
-        &mut modules.last_mut().unwrap().functions
-      }
-    };
-    if module.iter().any(|(name, _)| name == spec.name.as_ref()) {
+    let functions = &mut module_for(&mut modules, spec.module).functions;
+    if functions.iter().any(|(name, _)| name == spec.name.as_ref()) {
       return Err(format!(
         "Builtin {}.{} collides with an existing function",
         spec.module, spec.name
       ));
     }
-    module.push((spec.name.to_string(), Callable::Builtin));
+    functions.push((spec.name.to_string(), Callable::Builtin));
   }
   Ok(modules)
+}
+
+fn module_for<'a>(modules: &'a mut CompiledModules, name: &str) -> &'a mut CompiledModule {
+  let index = modules.iter().position(|module| module.name == name);
+  match index {
+    Some(index) => &mut modules[index],
+    None => {
+      let index = modules.len();
+      modules.push(CompiledModule {
+        name: name.to_string(),
+        functions: vec![],
+        types: vec![],
+      });
+      &mut modules[index]
+    }
+  }
 }
 
 #[cfg(test)]
