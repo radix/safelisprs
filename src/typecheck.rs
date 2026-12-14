@@ -8,7 +8,10 @@ use crate::parser::{
   source_position, ASTKind, AstId, BindingId, Enum as EnumAst, EnumVariant, Function, Identifier,
   MatchArm, MatchPattern, ResolvedName, Span, Struct as StructAst, TypeAst, TypeNameAst, AST,
 };
-use crate::types::{FunctionSignature, QualifiedTypeName, Signature};
+use crate::types::{
+  option_type_spec, FunctionSignature, QualifiedTypeName, Signature, OPTION_MODULE, OPTION_NAME,
+  OPTION_PAYLOAD,
+};
 
 pub type TvRef = Rc<RefCell<TypeVar>>;
 
@@ -27,6 +30,7 @@ pub enum Type {
   Enum(QualifiedTypeName),
   Cell(Box<Type>),
   List(Box<Type>),
+  Option(Box<Type>),
   /// An anonymous tuple of two or more values, in positional order.
   Tuple(Vec<Type>),
   Fn {
@@ -170,6 +174,7 @@ fn declared_type(ty: &Type) -> Signature {
     Type::Struct(name) | Type::Enum(name) => Signature::Named(name.clone()),
     Type::Cell(item) => Signature::cell(declared_type(item)),
     Type::List(item) => Signature::list(declared_type(item)),
+    Type::Option(item) => Signature::option(declared_type(item)),
     Type::Tuple(items) => Signature::tuple(items.iter().map(declared_type).collect()),
     Type::Fn { params, rest, ret } => {
       let params = params.iter().map(declared_type).collect();
@@ -347,6 +352,7 @@ struct Checker {
 impl Checker {
   fn new(library: &Library) -> Result<Self, TypeError> {
     let mut checker = Self::empty();
+    checker.insert_type(&option_type_spec())?;
     for type_ in library.types() {
       checker.insert_custom_type(type_)?;
     }
@@ -383,6 +389,10 @@ impl Checker {
         type_.name
       )));
     }
+    self.insert_type(type_)
+  }
+
+  fn insert_type(&mut self, type_: &CustomTypeSpec) -> Result<(), TypeError> {
     let name = QualifiedTypeName::new(type_.module, type_.name);
     if self.types.contains_key(&name) {
       return Err(TypeError::new(format!("duplicate type `{name}`")));
@@ -873,12 +883,22 @@ impl Checker {
     path: &[String],
     fields: &[(String, AST)],
   ) -> Result<Type, TypeError> {
+    match path {
+      [name, variant] if name == OPTION_NAME => {
+        return self.infer_option(env, type_vars, ast_id, variant, fields);
+      }
+      [module, name, variant] if module == OPTION_MODULE && name == OPTION_NAME => {
+        return self.infer_option(env, type_vars, ast_id, variant, fields);
+      }
+      _ => {}
+    }
     match path.len() {
       1 => {
         let type_name = QualifiedTypeName::source(path[0].clone());
         let struct_ = self.struct_def(&type_name)?;
         self.check_construction_fields(
           env,
+          type_vars,
           type_vars,
           type_name.to_string(),
           &struct_.fields,
@@ -903,6 +923,7 @@ impl Checker {
             self.check_construction_fields(
               env,
               type_vars,
+              type_vars,
               format!("{source_enum}::{}", variant.name),
               &variant.fields,
               fields,
@@ -922,6 +943,7 @@ impl Checker {
           Ok(struct_) => {
             self.check_construction_fields(
               env,
+              type_vars,
               type_vars,
               host_struct.to_string(),
               &struct_.fields,
@@ -956,6 +978,7 @@ impl Checker {
         self.check_construction_fields(
           env,
           type_vars,
+          type_vars,
           format!("{type_name}::{}", variant.name),
           &variant.fields,
           fields,
@@ -976,13 +999,52 @@ impl Checker {
     }
   }
 
+  fn infer_option(
+    &mut self,
+    env: &mut Env,
+    type_vars: &TypeVars,
+    ast_id: AstId,
+    variant_name: &str,
+    fields: &[(String, AST)],
+  ) -> Result<Type, TypeError> {
+    let type_name = QualifiedTypeName::new(OPTION_MODULE, OPTION_NAME);
+    let definition = self.enum_def(&type_name)?;
+    let variant = definition
+      .variants
+      .iter()
+      .find(|variant| variant.name == variant_name)
+      .ok_or_else(|| TypeError::new(format!("unknown Option variant `{variant_name}`")))?;
+    let Type::Var(payload) = self.fresh(Some("Option payload".to_string()), vec![]) else {
+      unreachable!()
+    };
+    let field_type_vars = HashMap::from([(OPTION_PAYLOAD.to_string(), payload.clone())]);
+    self.check_construction_fields(
+      env,
+      type_vars,
+      &field_type_vars,
+      format!("Option::{variant_name}"),
+      &variant.fields,
+      fields,
+    )?;
+    self.constructions.insert(
+      ast_id,
+      ConstructionInfo::Enum {
+        type_name,
+        variant: variant.name.clone(),
+      },
+    );
+    Ok(Type::Option(Box::new(Type::Var(payload))))
+  }
+
   /// Validate the field initializers of a `new` construction against the
   /// declared fields. `label` is used in error messages, e.g. `Foo` for a
-  /// struct or `Foo::Some` for an enum variant.
+  /// struct or `Foo::Some` for an enum variant. Resolve type annotations in
+  /// initializers in the caller's scope, not the scope of the declared fields.
   fn check_construction_fields(
     &mut self,
     env: &mut Env,
     type_vars: &TypeVars,
+    field_type_vars: &TypeVars,
     label: String,
     declared: &[(String, TypeAst)],
     provided: &[(String, AST)],
@@ -999,7 +1061,7 @@ impl Checker {
         .find(|(name, _)| name == field)
         .ok_or_else(|| TypeError::new(format!("unknown field `{field}` for `{label}`")))?;
       let actual = self.infer(env, type_vars, expr)?;
-      let expected = self.resolve_type(&expected.1, type_vars)?;
+      let expected = self.resolve_type(&expected.1, field_type_vars)?;
       self.unify(actual, expected).map_err(|error| {
         error
           .at(expr.span.clone())
@@ -1025,8 +1087,15 @@ impl Checker {
     arms: &[MatchArm],
   ) -> Result<Type, TypeError> {
     let scrutinee_type = self.infer(env, type_vars, scrutinee)?;
-    let enum_name = match prune(&scrutinee_type) {
-      Type::Enum(name) => name,
+    let (enum_name, variant_type_vars) = match prune(&scrutinee_type) {
+      Type::Enum(name) => (name, TypeVars::new()),
+      Type::Option(item) => {
+        let payload = Rc::new(RefCell::new(TypeVar::Link(*item)));
+        (
+          QualifiedTypeName::new(OPTION_MODULE, OPTION_NAME),
+          HashMap::from([(OPTION_PAYLOAD.to_string(), payload)]),
+        )
+      }
       other => {
         return Err(TypeError::new(format!(
           "match expected an enum, got `{}`",
@@ -1096,7 +1165,7 @@ impl Checker {
                 "variant `{enum_name}::{variant}` has too many fields"
               ))
             })?;
-            let field_type = self.resolve_type(field_type, &HashMap::new())?;
+            let field_type = self.resolve_type(field_type, &variant_type_vars)?;
             arm_env.insert(binding.binding, Binding::Mono(field_type));
             field_indices.push(field_index);
           }
@@ -1449,7 +1518,9 @@ impl Checker {
       (Type::Diverges, _) | (_, Type::Diverges) => Ok(()),
       (Type::Struct(a), Type::Struct(b)) if a == b => Ok(()),
       (Type::Enum(a), Type::Enum(b)) if a == b => Ok(()),
-      (Type::Cell(a), Type::Cell(b)) | (Type::List(a), Type::List(b)) => self.unify(*a, *b),
+      (Type::Cell(a), Type::Cell(b))
+      | (Type::List(a), Type::List(b))
+      | (Type::Option(a), Type::Option(b)) => self.unify(*a, *b),
       (Type::Tuple(a), Type::Tuple(b)) => {
         if a.len() != b.len() {
           return Err(TypeError::new(format!(
@@ -1732,9 +1803,9 @@ fn types_equivalent(left: &Type, right: &Type) -> bool {
     | (Type::Diverges, Type::Diverges) => true,
     (Type::Struct(left), Type::Struct(right)) => left == right,
     (Type::Enum(left), Type::Enum(right)) => left == right,
-    (Type::Cell(left), Type::Cell(right)) | (Type::List(left), Type::List(right)) => {
-      types_equivalent(&left, &right)
-    }
+    (Type::Cell(left), Type::Cell(right))
+    | (Type::List(left), Type::List(right))
+    | (Type::Option(left), Type::Option(right)) => types_equivalent(&left, &right),
     (Type::Tuple(left), Type::Tuple(right)) => {
       left.len() == right.len()
         && left
@@ -1774,7 +1845,7 @@ fn types_equivalent(left: &Type, right: &Type) -> bool {
 /// Names that are built-in type constructors and cannot be reused for
 /// user-defined or library-defined types.
 fn is_reserved_type_constructor(name: &str) -> bool {
-  matches!(name, "List" | "Cell" | "Fn" | "Tuple")
+  matches!(name, "List" | "Cell" | "Fn" | "Tuple" | "Option")
 }
 
 fn resolve_type(
@@ -1791,7 +1862,7 @@ fn resolve_type(
           "String" => return Ok(Type::String),
           "Bool" => return Ok(Type::Bool),
           "Void" => return Ok(Type::Void),
-          "List" | "Cell" | "Fn" | "Tuple" => {
+          "List" | "Cell" | "Fn" | "Tuple" | "Option" => {
             return Err(TypeError::new(format!(
               "type constructor `{name}` requires arguments"
             )))
@@ -1801,6 +1872,9 @@ fn resolve_type(
       }
 
       if let Some((type_name, user_type)) = resolve_user_type(name, types)? {
+        if type_name.module() == OPTION_MODULE && type_name.name() == OPTION_NAME {
+          return Err(TypeError::new("type constructor Option requires arguments"));
+        }
         return match user_type {
           UserType::Struct(_) => Ok(Type::Struct(type_name)),
           UserType::Enum(_) => Ok(Type::Enum(type_name)),
@@ -1833,7 +1907,8 @@ fn resolve_type(
       match (name.as_str(), args.as_slice()) {
         ("List", [item]) => Ok(Type::List(Box::new(resolve_type(item, vars, types)?))),
         ("Cell", [item]) => Ok(Type::Cell(Box::new(resolve_type(item, vars, types)?))),
-        ("List" | "Cell", _) => Err(TypeError::new(format!(
+        ("Option", [item]) => Ok(Type::Option(Box::new(resolve_type(item, vars, types)?))),
+        ("List" | "Cell" | "Option", _) => Err(TypeError::new(format!(
           "type constructor `{name}` expects one argument, got {}",
           args.len()
         ))),
@@ -1863,7 +1938,7 @@ fn collect_type_vars(
     TypeAst::Named(type_name) => match type_name {
       TypeNameAst::Bare(name) => match name.as_str() {
         "Int" | "Float" | "String" | "Bool" | "Void" => {}
-        "List" | "Cell" | "Fn" | "Tuple" => {
+        "List" | "Cell" | "Fn" | "Tuple" | "Option" => {
           return Err(TypeError::new(format!(
             "type constructor `{name}` requires arguments"
           )))
@@ -1886,7 +1961,7 @@ fn collect_type_vars(
       }
     },
     TypeAst::Apply(name, args) => match name.as_str() {
-      "List" | "Cell" => {
+      "List" | "Cell" | "Option" => {
         if args.len() != 1 {
           return Err(TypeError::new(format!(
             "type constructor `{name}` expects one argument, got {}",
@@ -2020,6 +2095,9 @@ fn type_ast_from_signature(ty: &Signature) -> TypeAst {
     Signature::List(item) => {
       TypeAst::Apply("List".to_string(), vec![type_ast_from_signature(item)])
     }
+    Signature::Option(item) => {
+      TypeAst::Apply("Option".to_string(), vec![type_ast_from_signature(item)])
+    }
     Signature::Tuple(elements) => TypeAst::Apply(
       "Tuple".to_string(),
       elements.iter().map(type_ast_from_signature).collect(),
@@ -2056,6 +2134,9 @@ fn type_from_signature(
     Signature::List(item) => Ok(Type::List(Box::new(type_from_signature(
       item, vars, types,
     )?))),
+    Signature::Option(item) => Ok(Type::Option(Box::new(type_from_signature(
+      item, vars, types,
+    )?))),
     Signature::Tuple(elements) => {
       let mut types_out = Vec::with_capacity(elements.len());
       for element in elements {
@@ -2078,6 +2159,11 @@ fn type_from_signature(
       rest: Some(Box::new(type_from_signature(rest, vars, types)?)),
       ret: Box::new(type_from_signature(ret, vars, types)?),
     }),
+    Signature::Named(type_name)
+      if type_name.module() == OPTION_MODULE && type_name.name() == OPTION_NAME =>
+    {
+      Err(TypeError::new("type constructor Option requires arguments"))
+    }
     Signature::Named(type_name) => match types.get(type_name) {
       Some(UserType::Struct(_)) => Ok(Type::Struct(type_name.clone())),
       Some(UserType::Enum(_)) => Ok(Type::Enum(type_name.clone())),
@@ -2105,6 +2191,7 @@ fn replace_quantified(ty: &Type, replacements: &HashMap<usize, Type>) -> Type {
   match prune(ty) {
     Type::Cell(item) => Type::Cell(Box::new(replace_quantified(&item, replacements))),
     Type::List(item) => Type::List(Box::new(replace_quantified(&item, replacements))),
+    Type::Option(item) => Type::Option(Box::new(replace_quantified(&item, replacements))),
     Type::Tuple(elements) => Type::Tuple(
       elements
         .iter()
@@ -2149,7 +2236,7 @@ fn prune(ty: &Type) -> Type {
 fn occurs(needle: &TvRef, ty: &Type) -> bool {
   match prune(ty) {
     Type::Var(var) => Rc::ptr_eq(needle, &var),
-    Type::Cell(item) | Type::List(item) => occurs(needle, &item),
+    Type::Cell(item) | Type::List(item) | Type::Option(item) => occurs(needle, &item),
     Type::Tuple(elements) => elements.iter().any(|element| occurs(needle, element)),
     Type::Fn { params, rest, ret } => {
       params.iter().any(|param| occurs(needle, param))
@@ -2172,6 +2259,7 @@ fn display_type(ty: &Type) -> String {
     Type::Enum(name) => name.to_string(),
     Type::Cell(item) => format!("[Cell {}]", display_type(&item)),
     Type::List(item) => format!("[List {}]", display_type(&item)),
+    Type::Option(item) => format!("[Option {}]", display_type(&item)),
     Type::Tuple(elements) => {
       let parts = elements
         .iter()

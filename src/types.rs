@@ -4,6 +4,21 @@ use crate::builtins::{CustomTypeSpec, HostError, Trait};
 use crate::interpreter::{HostCtx, MemoryReservation, SLVal, Value};
 
 pub(crate) const SOURCE_MODULE: &str = "main";
+pub(crate) const OPTION_MODULE: &str = "std";
+pub(crate) const OPTION_NAME: &str = "Option";
+pub(crate) const OPTION_PAYLOAD: &str = "T";
+
+/// The runtime enum shape, shared by every specialization of `[Option T]`.
+pub(crate) fn option_type_spec() -> CustomTypeSpec {
+  CustomTypeSpec::enum_(
+    OPTION_MODULE,
+    OPTION_NAME,
+    vec![
+      ("None", vec![]),
+      ("Some", vec![("value", Signature::var(OPTION_PAYLOAD))]),
+    ],
+  )
+}
 
 /// A type name qualified by the module that declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -102,6 +117,8 @@ pub enum Signature {
   Named(QualifiedTypeName),
   /// A generic type variable by name.
   Var(String),
+  /// An optional value of the given type.
+  Option(Box<Signature>),
 }
 
 impl Signature {
@@ -118,6 +135,11 @@ impl Signature {
   /// Construct a list type containing `item`.
   pub fn list(item: Signature) -> Self {
     Self::List(Box::new(item))
+  }
+
+  /// Construct an optional value type.
+  pub fn option(item: Signature) -> Self {
+    Self::Option(Box::new(item))
   }
 
   /// Construct a tuple type from its element types.
@@ -175,7 +197,7 @@ pub trait SafelispValue: Sized {
   /// Convert a Safelisp value back into this Rust type with an explicit depth
   /// limit.
   ///
-  /// Each nested derived struct, enum, or list consumes one unit of `depth`;
+  /// Each nested struct, enum, list, or option consumes one unit of `depth`;
   /// the conversion returns an error once `depth` reaches zero.
   fn from_value_with_depth<'gc>(
     ctx: &HostCtx<'gc, '_>,
@@ -376,6 +398,40 @@ impl<T: SafelispValue> SafelispValue for Vec<T> {
       items.push(T::from_value_with_depth(ctx, item, next)?);
     }
     Ok(items)
+  }
+}
+
+impl<T: SafelispValue> SafelispValue for Option<T> {
+  fn sl_signature() -> Signature {
+    Signature::option(T::sl_signature())
+  }
+
+  fn to_value<'gc>(&self, ctx: &mut HostCtx<'gc, '_>) -> Result<Value<'gc>, HostError> {
+    ctx.encode_aggregate(|ctx| {
+      let (variant, fields) = match self {
+        Some(value) => ("Some", vec![value.to_value(ctx)?]),
+        None => ("None", vec![]),
+      };
+      Ok(ctx.alloc_enum(OPTION_MODULE, OPTION_NAME, variant, fields)?)
+    })
+  }
+
+  fn from_value_with_depth<'gc>(
+    ctx: &HostCtx<'gc, '_>,
+    value: Value<'gc>,
+    depth: usize,
+  ) -> Result<Self, HostError> {
+    let next = depth
+      .checked_sub(1)
+      .ok_or("Option conversion depth limit exceeded")?;
+    ctx.consume_instructions(1)?;
+    let instance = ctx.enum_instance(&value, OPTION_MODULE, OPTION_NAME)?;
+    // Variant indices follow the order in `option_type_spec`.
+    match (instance.variant, instance.fields.as_slice()) {
+      (0, []) => Ok(None),
+      (1, [value]) => Ok(Some(T::from_value_with_depth(ctx, *value, next)?)),
+      _ => Err("invalid Option value".into()),
+    }
   }
 }
 

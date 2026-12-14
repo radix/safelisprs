@@ -539,7 +539,8 @@ impl<'types> ModuleCompiler<'types> {
       }
     }
     let mut library_types = HashMap::new();
-    for type_ in library.types() {
+    let option = crate::types::option_type_spec();
+    for type_ in library.types().chain(std::iter::once(&option)) {
       library_types.insert(
         (type_.module.to_string(), type_.name.to_string()),
         type_def_from_custom(type_),
@@ -1069,7 +1070,8 @@ fn inject_library_types(
   mut modules: CompiledModules,
   library: &Library,
 ) -> Result<CompiledModules, String> {
-  for type_ in library.types() {
+  let option = crate::types::option_type_spec();
+  for type_ in library.types().chain(std::iter::once(&option)) {
     let type_module = type_.module;
     let type_name = type_.name;
     let module = modules

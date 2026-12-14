@@ -47,7 +47,14 @@ fn serialized_packages_keep_signatures_and_can_select_another_entry() {
   use safelisp::{Library, Signature};
 
   let mut package = Package::compile(
-    "fn main [] -> Int\n  3\nfn tooltip [] -> String\n  \"description\"",
+    r#"fn main [] -> Int
+  3
+fn description [] -> [Option String]
+  [new Option::Some value:"description"]
+fn tooltip [] -> String
+  match [description]
+    [Some value] => value
+    [None] => "no description""#,
     &Library::default(),
   )
   .unwrap();
@@ -59,6 +66,13 @@ fn serialized_packages_keep_signatures_and_can_select_another_entry() {
     serde_yaml::from_str::<Package>(&yaml).unwrap(),
   ] {
     assert_eq!(loaded, package);
+    assert_eq!(
+      loaded
+        .function_signature(("main", "description"))
+        .unwrap()
+        .ret,
+      Signature::option(Signature::String)
+    );
     let tooltip = ("main", "tooltip");
     assert_eq!(
       loaded.function_signature(tooltip).unwrap().ret,

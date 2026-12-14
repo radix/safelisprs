@@ -87,7 +87,7 @@ enum Row {
 #[derive(SafelispValue)]
 #[safelisp(module = "host")]
 struct Record {
-  labels: Vec<String>,
+  labels: Vec<Option<String>>,
 }
 
 fn echo(row: Row, calls: Capture<Cell<u32>>) -> Result<Row, HostError> {
@@ -103,7 +103,8 @@ fn nested_argument_and_return_conversions_charge_the_same_execution() {
     .with_type(Row::type_spec())
     .with_type(Record::type_spec());
   let source = r#"fn main [] -> host::Row
-  [host::echo [new host::Row::Item data:[new host::Record labels:[std::list "hi" "abc"]]]]"#;
+  [host::echo [new host::Row::Item data:[new host::Record
+    labels:[std::list [new Option::Some value:"hi"] [new Option::None]]]]]"#;
   let interpreter = |library| {
     let pkg = compile_executable_from_source(source, ("main", "main"), &library).unwrap();
     Interpreter::with_library(pkg, library)
@@ -121,9 +122,9 @@ fn nested_argument_and_return_conversions_charge_the_same_execution() {
   let mut typed = interpreter(types.with_builtin(("host", "echo", echo)));
   typed.set_shared_capture(calls.clone());
   let expected = raw.run_until_done().unwrap();
-  // One unit each for the enum, struct, list, two slots and two strings,
-  // plus five copied bytes. The return converts the same shape again.
-  let conversion = 12;
+  // One unit each for the enum, struct, list, two slots, two options,
+  // and one string, plus two copied bytes. The return converts them again.
+  let conversion = 10;
   let at_call = raw.executed() - 1; // final Return follows echo
   let mut input = typed.call_main().unwrap();
   let allowance = at_call + conversion - 1;
@@ -170,4 +171,27 @@ fn inferred_closure_accepts_and_returns_a_derived_type() {
     .call_main()
     .unwrap();
   assert_eq!(call.run_until_done().unwrap(), SLValue::Int(12));
+}
+
+#[test]
+fn option_arguments_and_results_convert_without_type_registration() {
+  let library = Library::new().with_builtin(("host", "next", |x: Option<i64>| {
+    Ok(x.map(|value| value + 1))
+  }));
+  let source = r#"fn main [] -> [Tuple Int Int]
+  let present [host::next [new Option::Some value:41]]
+  let absent [host::next [new Option::None]]
+  let value [match present [Some value] => value [None] => 0]
+  let fallback [match absent [Some value] => value [None] => 7]
+  [Tuple value fallback]"#;
+  let package = compile_executable_from_source(source, ("main", "main"), &library).unwrap();
+  let actual = Interpreter::with_library(package, library)
+    .call_main()
+    .unwrap()
+    .run_until_done()
+    .unwrap();
+  assert_eq!(
+    actual,
+    SLValue::Tuple(vec![SLValue::Int(42), SLValue::Int(7)])
+  );
 }
