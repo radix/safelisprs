@@ -269,8 +269,8 @@ pub fn library() -> Library {
         None,
         Signature::list(Signature::var("B")),
       ),
-      map_start,
-      map_resume,
+      |ctx, args| iteration_start(ctx, ListOperation::Map.name(), args),
+      |ctx, result| iteration_resume(ctx, ListOperation::Map, result),
     ))
     // [std::filter list pred] -> List
     //   Calls `pred` (a callable value: FunctionRef or Partial) with each
@@ -291,8 +291,8 @@ pub fn library() -> Library {
         None,
         Signature::list(Signature::var("A")),
       ),
-      filter_start,
-      filter_resume,
+      |ctx, args| iteration_start(ctx, ListOperation::Filter.name(), args),
+      |ctx, result| iteration_resume(ctx, ListOperation::Filter, result),
     ))
     .with_builtin(Builtin::contextual(
       "std",
@@ -399,80 +399,67 @@ fn iteration_item<'gc>(
     .map(Some)
 }
 
-fn map_start<'gc, 'call>(
-  ctx: &mut HostCtx<'gc, 'call>,
-  args: &[Value<'gc>],
-) -> Result<(), HostError> {
-  iteration_start(ctx, "std::map", args)
+#[derive(Clone, Copy)]
+enum ListOperation {
+  Map,
+  Filter,
 }
 
-fn map_resume<'gc, 'call>(
-  ctx: &mut HostCtx<'gc, 'call>,
-  pending_result: Option<Value<'gc>>,
-) -> Result<HostPoll<'gc>, HostError> {
-  if let Some(callback_result) = pending_result {
-    let (source_list, func, index, results) = pop_iteration_state(ctx, "std::map")?;
-    let next_index = index
-      .checked_add(1)
-      .ok_or_else(|| "std::map: index overflow".to_string())?;
-    let results = append_iteration_result(ctx, "std::map", results, callback_result)?;
-    push_iteration_state(ctx, "std::map", source_list, func, next_index, results)?;
-    return Ok(HostPoll::Pending);
-  }
-
-  let (source_list, func, index, results) = pop_iteration_state(ctx, "std::map")?;
-  match iteration_item(source_list, "std::map", index)? {
-    None => Ok(HostPoll::Ready(results)),
-    Some(item) => {
-      push_iteration_state(ctx, "std::map", source_list, func, index, results)?;
-      ctx.call(func, &[item])?;
-      Ok(HostPoll::Pending)
+impl ListOperation {
+  fn name(self) -> &'static str {
+    match self {
+      Self::Map => "std::map",
+      Self::Filter => "std::filter",
     }
   }
 }
 
-fn filter_start<'gc, 'call>(
+fn iteration_resume<'gc, 'call>(
   ctx: &mut HostCtx<'gc, 'call>,
-  args: &[Value<'gc>],
-) -> Result<(), HostError> {
-  iteration_start(ctx, "std::filter", args)
-}
-
-fn filter_resume<'gc, 'call>(
-  ctx: &mut HostCtx<'gc, 'call>,
+  operation: ListOperation,
   pending_result: Option<Value<'gc>>,
 ) -> Result<HostPoll<'gc>, HostError> {
+  let op = operation.name();
+  let (source_list, func, index, results) = pop_iteration_state(ctx, op)?;
   if let Some(callback_result) = pending_result {
-    let (source_list, func, index, results) = pop_iteration_state(ctx, "std::filter")?;
-    let keep = callback_result
-      .as_bool()
-      .map_err(|e| format!("std::filter: predicate {e}"))?;
-    // The predicate result decides whether the element at `index` — not the
-    // predicate's own return value — is kept.
-    let results = if keep {
-      let item = iteration_item(source_list, "std::filter", index)?.ok_or_else(|| {
-        format!("std::filter: index {index} out of range while collecting result")
-      })?;
-      append_iteration_result(ctx, "std::filter", results, item)?
-    } else {
-      results
+    let (next_index, results) = match operation {
+      ListOperation::Map => {
+        let next_index = next_iteration_index(op, index)?;
+        let results = append_iteration_result(ctx, op, results, callback_result)?;
+        (next_index, results)
+      }
+      ListOperation::Filter => {
+        let keep = callback_result
+          .as_bool()
+          .map_err(|e| format!("{op}: predicate {e}"))?;
+        let results = if keep {
+          let item = iteration_item(source_list, op, index)?
+            .ok_or_else(|| format!("{op}: index {index} out of range while collecting result"))?;
+          append_iteration_result(ctx, op, results, item)?
+        } else {
+          results
+        };
+        (next_iteration_index(op, index)?, results)
+      }
     };
-    let next_index = index
-      .checked_add(1)
-      .ok_or_else(|| "std::filter: index overflow".to_string())?;
-    push_iteration_state(ctx, "std::filter", source_list, func, next_index, results)?;
+    push_iteration_state(ctx, op, source_list, func, next_index, results)?;
     return Ok(HostPoll::Pending);
   }
 
-  let (source_list, func, index, results) = pop_iteration_state(ctx, "std::filter")?;
-  match iteration_item(source_list, "std::filter", index)? {
+  match iteration_item(source_list, op, index)? {
     None => Ok(HostPoll::Ready(results)),
     Some(item) => {
-      push_iteration_state(ctx, "std::filter", source_list, func, index, results)?;
+      push_iteration_state(ctx, op, source_list, func, index, results)?;
       ctx.call(func, &[item])?;
       Ok(HostPoll::Pending)
     }
   }
+}
+
+fn next_iteration_index(op: &str, index: usize) -> Result<usize, String> {
+  index
+    .checked_add(1)
+    .ok_or_else(|| format!("{op}: index overflow"))
 }
 
 fn add<'gc>(a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, HostError> {
