@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -220,6 +221,24 @@ impl AST {
       span: self.span.clone(),
     }
   }
+}
+
+/// Find the end of a group of adjacent nested functions that can call one another.
+/// A non-function expression or a repeated name starts a new group.
+pub(crate) fn nested_function_group_end(expressions: &[AST], start: usize) -> usize {
+  let mut names = HashSet::new();
+  let mut end = start;
+  while let Some(AST {
+    kind: ASTKind::DefineFn(function),
+    ..
+  }) = expressions.get(end)
+  {
+    if !names.insert(function.name.as_str()) {
+      break;
+    }
+    end += 1;
+  }
+  end
 }
 
 /// Rebuild an AST node after mapping each of its immediate expression children.

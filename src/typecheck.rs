@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use crate::builtins::{CustomTypeKind, CustomTypeSpec, Library, Trait};
 use crate::parser::{
-  source_position, ASTKind, AstId, BindingId, Enum as EnumAst, EnumVariant, Function, Identifier,
-  MatchArm, MatchPattern, ResolvedName, Span, Struct as StructAst, TypeAst, TypeNameAst, AST,
+  nested_function_group_end, source_position, ASTKind, AstId, BindingId, Enum as EnumAst,
+  EnumVariant, Function, Identifier, MatchArm, MatchPattern, ResolvedName, Span,
+  Struct as StructAst, TypeAst, TypeNameAst, AST,
 };
 use crate::types::{
   FunctionSignature, QualifiedTypeName, Signature, OPTION_MODULE, OPTION_NAME, OPTION_PAYLOAD,
@@ -1734,22 +1735,6 @@ fn intersect_compatible_bindings(then_env: Env, else_env: &Env) -> Env {
         .is_some_and(|else_binding| bindings_compatible(then_binding, else_binding))
     })
     .collect()
-}
-
-fn nested_function_group_end(expressions: &[AST], start: usize) -> usize {
-  let mut names = HashSet::new();
-  let mut end = start;
-  while let Some(AST {
-    kind: ASTKind::DefineFn(function),
-    ..
-  }) = expressions.get(end)
-  {
-    if !names.insert(function.name.as_str()) {
-      break;
-    }
-    end += 1;
-  }
-  end
 }
 
 fn bindings_compatible(left: &Binding, right: &Binding) -> bool {

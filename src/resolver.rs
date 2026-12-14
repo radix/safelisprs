@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::parser::{
-  try_map_ast_children, ASTKind, BindingId, Function, Identifier, MatchArm, MatchPattern,
-  ResolvedName, AST,
+  nested_function_group_end, try_map_ast_children, ASTKind, BindingId, Function, Identifier,
+  MatchArm, MatchPattern, ResolvedName, AST,
 };
 
 /// Resolve all lexical names to binding IDs and qualify module/prelude symbols.
@@ -327,22 +327,6 @@ impl Resolver<'_> {
       )
     }
   }
-}
-
-fn nested_function_group_end(expressions: &[AST], start: usize) -> usize {
-  let mut names = HashSet::new();
-  let mut end = start;
-  while let Some(AST {
-    kind: ASTKind::DefineFn(function),
-    ..
-  }) = expressions.get(end)
-  {
-    if !names.insert(function.name.as_str()) {
-      break;
-    }
-    end += 1;
-  }
-  end
 }
 
 #[cfg(test)]
