@@ -3,7 +3,7 @@
 use ::std::{borrow::Cow, sync::Arc};
 
 use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
-use crate::types::{FunctionSignature, Signature};
+use crate::types::{intrinsic_type_definitions, FunctionSignature, Signature};
 
 mod function;
 pub use function::{IntoBuiltin, Restartable};
@@ -576,6 +576,11 @@ impl Library {
   /// Iterate over all registered custom types.
   pub fn types(&self) -> impl Iterator<Item = &CustomTypeSpec> {
     self.types.iter()
+  }
+
+  /// Iterate over host-defined and language-provided type definitions.
+  pub(crate) fn type_definitions(&self) -> impl Iterator<Item = &CustomTypeSpec> {
+    self.types().chain(intrinsic_type_definitions())
   }
 
   /// The functions imported into lexical scope by default for this library.

@@ -275,6 +275,27 @@ fn main [] -> Int
   [get-or-zero [answer]]
 ```
 
+### Optional Values
+
+`[Option T]` contains either a value of type `T` or no value. Use
+`[new Option::Some value: expression]` or `[new Option::None]` to construct one
+and `match` to distinguish the variants:
+
+```lisp
+fn fallback [maybe: [Option T] default: T] -> T
+  match maybe
+    [Some value] => value
+    [None] => default
+
+fn main [] -> Int
+  let absent: [Option Int] [new Option::None]
+  let present [new Option::Some value: 42]
+  [fallback absent [fallback present 0]]
+```
+
+`Some` can infer its type from its payload. `None` gets its type from context,
+such as a function parameter, a return type, or a binding annotation.
+
 ### Tuples
 
 Anonymous tuples bundle two or more values of possibly different types. A tuple
@@ -535,7 +556,10 @@ let back: Dice = Dice::from_value(ctx, value)?;
 ```
 
 Every field type must itself implement `SafelispValue`; the crate provides impls
-for basic Rust types.
+for basic Rust types. A Rust `Option<T>` maps to `[Option T]` when `T`
+implements `SafelispValue`. It can be used directly in typed builtin
+signatures and in derived struct or enum fields. No `with_type` registration
+is needed for `Option` itself.
 
 Safelisp doesn't support positional fields in enum variants, so each one must be
 given an explicit Safelisp name with `#[safelisp(field = "name")]`. This lets
