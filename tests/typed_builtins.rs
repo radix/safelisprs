@@ -195,3 +195,55 @@ fn option_arguments_and_results_convert_without_type_registration() {
     SLValue::Tuple(vec![SLValue::Int(42), SLValue::Int(7)])
   );
 }
+
+type Counter = Capture<Cell<i64>>;
+type Context<'gc, 'call> = HostCtx<'gc, 'call>;
+
+/// Add the given integer to the captured counter.
+#[safelisp::builtin("host", "add-documented", restartable)]
+fn add_documented(ctx: &Context<'_, '_>, amount: i64, counter: Counter) -> Result<i64, HostError> {
+  ctx.consume_instructions(1)?;
+  counter.set(counter.get() + amount);
+  Ok(counter.get())
+}
+
+#[test]
+fn documented_handler_uses_actual_capture_and_context_types() {
+  let library = Library::default().with_builtin(add_documented_builtin());
+  let spec = library.builtins().last().unwrap().spec();
+  let docs = spec.documentation.as_ref().unwrap();
+  assert_eq!(docs.parameter_names, ["amount"]);
+  assert_eq!(docs.rest_parameter_name, None);
+  assert_eq!(
+    docs.description,
+    "Add the given integer to the captured counter."
+  );
+  assert_eq!(spec.signature.params, [Signature::Int]);
+  assert_eq!(spec.signature.ret, Signature::Int);
+  let pkg = compile_executable_from_source(
+    "fn main [] -> Int\n  [host::add-documented 4]",
+    ("main", "main"),
+    &library,
+  )
+  .unwrap();
+  let mut vm = Interpreter::with_library(pkg, library);
+  vm.set_capture(Cell::new(3_i64));
+  assert_eq!(
+    vm.call_main().unwrap().run_until_done().unwrap(),
+    SLValue::Int(7)
+  );
+}
+
+#[test]
+fn raw_documentation_can_name_rest_parameters() {
+  let builtin = safelisp::Builtin::variadic(
+    "host",
+    "count",
+    safelisp::sig(&[], vec![], Some(Signature::Int), Signature::Int),
+    |args| Ok(safelisp::Value::Int(args.len() as i64)),
+  )
+  .with_documentation(&[], Some("values"), "Count values.");
+  let doc = builtin.spec().documentation.as_ref().unwrap();
+  assert!(doc.parameter_names.is_empty());
+  assert_eq!(doc.rest_parameter_name, Some("values"));
+}

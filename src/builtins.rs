@@ -34,6 +34,17 @@ pub enum Trait {
   Slice,
 }
 
+/// Optional human-readable metadata for a builtin's script-visible signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDocumentation {
+  /// Names of fixed script-visible parameters, in signature order.
+  pub parameter_names: Vec<&'static str>,
+  /// Name of the rest parameter, if the signature is variadic.
+  pub rest_parameter_name: Option<&'static str>,
+  /// Documentation for callers of the builtin.
+  pub description: &'static str,
+}
+
 /// A compile-time description of a builtin: which module/name it lives in and
 /// how many arguments it takes. `num_params` is `None` for variadic builtins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +57,8 @@ pub struct BuiltinSpec {
   pub num_params: Option<u16>,
   /// Compile-time type signature for the builtin.
   pub signature: FunctionSignature,
+  /// Optional documentation, not used for compilation or execution.
+  pub documentation: Option<BuiltinDocumentation>,
 }
 
 /// A field declared by a library-owned type constructor.
@@ -252,6 +265,34 @@ impl Builtin {
     &self.spec
   }
 
+  /// Attach explicit metadata to a builtin, including raw contextual handlers.
+  ///
+  /// Panics if the named parameters do not match the declared signature.
+  /// The declaration is trusted host code, not guest input.
+  pub fn with_documentation(
+    mut self,
+    parameter_names: &[&'static str],
+    rest_parameter_name: Option<&'static str>,
+    description: &'static str,
+  ) -> Self {
+    assert_eq!(
+      parameter_names.len(),
+      self.spec.signature.params.len(),
+      "builtin documentation parameter count"
+    );
+    assert_eq!(
+      rest_parameter_name.is_some(),
+      self.spec.signature.rest.is_some(),
+      "builtin documentation rest parameter"
+    );
+    self.spec.documentation = Some(BuiltinDocumentation {
+      parameter_names: parameter_names.to_vec(),
+      rest_parameter_name,
+      description,
+    });
+    self
+  }
+
   /// Invoke this builtin's handler and push the returned shared value handle.
   pub(crate) fn call<'gc, 'call>(
     &self,
@@ -347,6 +388,7 @@ impl Builtin {
         name: name.into(),
         num_params,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(func)),
     }
@@ -403,6 +445,7 @@ impl Builtin {
         name: name.into(),
         num_params,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Resumable {
         start: Arc::new(start),
@@ -424,6 +467,7 @@ impl Builtin {
         name: name.into(),
         num_params: Some(1),
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args[0]).map_err(HostError::into_runtime)
@@ -444,6 +488,7 @@ impl Builtin {
         name: name.into(),
         num_params: Some(2),
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args[0], args[1]).map_err(HostError::into_runtime)
@@ -467,6 +512,7 @@ impl Builtin {
         name: name.into(),
         num_params: None,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args).map_err(HostError::into_runtime)

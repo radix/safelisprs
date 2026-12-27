@@ -10,6 +10,21 @@ use crate::{Capture, HostCtx, SafelispValue, Signature, Value};
 pub trait IntoBuiltin<Args> {
   /// Build the function's script-visible signature and runtime handler.
   fn into_builtin(self) -> Builtin;
+
+  /// Build a documented typed builtin from the Rust handler's parameter names.
+  /// Implementations may omit host-only arguments from the published names.
+  fn into_documented_builtin(
+    self,
+    parameter_names: &[&'static str],
+    description: &'static str,
+  ) -> Builtin
+  where
+    Self: Sized,
+  {
+    self
+      .into_builtin()
+      .with_documentation(parameter_names, None, description)
+  }
 }
 
 impl IntoBuiltin<()> for Builtin {
@@ -58,16 +73,19 @@ impl<T: 'static> Argument for Capture<T> {
 
 trait Parameters: Sized {
   fn types() -> Vec<Signature>;
+  fn visible_names(names: &[&'static str]) -> Vec<&'static str>;
   fn decode<'gc>(ctx: &HostCtx<'gc, '_>, values: &[Value<'gc>]) -> Result<Self, HostError>;
 }
 
 trait Function<A, Mode, R>: 'static {
   const RESTARTABLE: bool = false;
+  const HAS_CONTEXT: bool = false;
   fn invoke(&self, ctx: &mut HostCtx<'_, '_>, args: A) -> Result<R, HostError>;
 }
 
 impl<F: Function<A, Mode, R>, A, Mode, R> Function<A, (Mode,), R> for Restartable<F> {
   const RESTARTABLE: bool = true;
+  const HAS_CONTEXT: bool = F::HAS_CONTEXT;
   fn invoke(&self, ctx: &mut HostCtx<'_, '_>, args: A) -> Result<R, HostError> {
     self.0.invoke(ctx, args)
   }
@@ -81,6 +99,12 @@ macro_rules! arity {
       fn types() -> Vec<Signature> {
         let params: [Option<Signature>; _] = [$($T::signature()),*];
         params.into_iter().flatten().collect()
+      }
+
+      fn visible_names(names: &[&'static str]) -> Vec<&'static str> {
+        let types: [Option<Signature>; _] = [$($T::signature()),*];
+        assert_eq!(types.len(), names.len(), "Rust handler parameter count");
+        names.iter().zip(types).filter_map(|(&name, ty)| ty.map(|_| name)).collect()
       }
 
       fn decode<'gc>(_ctx: &HostCtx<'gc, '_>, values: &[Value<'gc>]) -> Result<Self, HostError> {
@@ -102,6 +126,7 @@ macro_rules! arity {
 
     impl<Handler, R, $($T: Argument),*> Function<($($T,)*), &HostCtx<'_, '_>, R> for Handler
     where Handler: Fn(&HostCtx<'_, '_>, $($T),*) -> Result<R, HostError> + 'static {
+      const HAS_CONTEXT: bool = true;
       fn invoke(&self, ctx: &mut HostCtx<'_, '_>, ($($arg,)*): ($($T,)*)) -> Result<R, HostError> {
         self(ctx, $($arg),*)
       }
@@ -109,6 +134,7 @@ macro_rules! arity {
 
     impl<Handler, R, $($T: Argument),*> Function<($($T,)*), &mut HostCtx<'_, '_>, R> for Handler
     where Handler: Fn(&mut HostCtx<'_, '_>, $($T),*) -> Result<R, HostError> + 'static {
+      const HAS_CONTEXT: bool = true;
       fn invoke(&self, ctx: &mut HostCtx<'_, '_>, ($($arg,)*): ($($T,)*)) -> Result<R, HostError> {
         self(ctx, $($arg),*)
       }
@@ -131,6 +157,14 @@ where
   R: SafelispValue,
   F: Function<A, Mode, R>,
 {
+  fn into_documented_builtin(self, names: &[&'static str], description: &'static str) -> Builtin {
+    let names = if F::HAS_CONTEXT { &names[1..] } else { names };
+    let names = A::visible_names(names);
+    self
+      .into_builtin()
+      .with_documentation(&names, None, description)
+  }
+
   fn into_builtin(self) -> Builtin {
     let (module, name, function) = self;
     let params = A::types();

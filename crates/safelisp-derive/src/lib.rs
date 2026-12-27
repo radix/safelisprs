@@ -465,3 +465,33 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     )),
   }
 }
+
+mod builtin;
+
+/// Document and register a typed host function using its Rust doc comments.
+///
+/// The original function remains callable from Rust. A sibling function named
+/// `<handler>_builtin()` uses the usual typed registration to infer
+/// its signature, omitting host context and captures from parameter names.
+/// Use `restartable` as the third argument to preserve restartable semantics.
+///
+/// ```
+/// use safelisp::{builtin, HostError, Library};
+/// /// Double an integer.
+/// #[builtin("host", "double")]
+/// fn double(n: i64) -> Result<i64, HostError> {
+///   Ok(n * 2)
+/// }
+/// let library = Library::new().with_builtin(double_builtin());
+/// let doc = library.builtins().next().unwrap().spec().documentation.as_ref().unwrap();
+/// assert_eq!(doc.parameter_names, ["n"]);
+/// ```
+#[proc_macro_attribute]
+pub fn builtin(
+  attributes: proc_macro::TokenStream,
+  item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+  builtin::expand(attributes.into(), item.into())
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
