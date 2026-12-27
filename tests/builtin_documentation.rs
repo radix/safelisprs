@@ -28,3 +28,21 @@ fn callable_types_display_in_parseable_safelisp_syntax() {
   );
   assert_eq!(signature.to_string(), "[Fn [A] -> A] where [[A Add Eq]]");
 }
+
+#[test]
+fn default_library_documents_every_registered_builtin() {
+  let library = Library::default();
+  for builtin in library.builtins() {
+    let spec = builtin.spec();
+    let doc = spec
+      .documentation
+      .as_ref()
+      .unwrap_or_else(|| panic!("missing docs for {}::{}", spec.module, spec.name));
+    assert!(!doc.description.is_empty());
+    assert_eq!(doc.parameter_names.len(), spec.signature.params.len());
+    assert_eq!(
+      doc.rest_parameter_name.is_some(),
+      spec.signature.rest.is_some()
+    );
+  }
+}

@@ -35,7 +35,7 @@ pub fn library() -> Library {
         Signature::named("rand", "Rng"),
       ),
       rng,
-    ))
+    ).with_documentation(&["seed", "namespace"], None, "Create a deterministic mutable random number generator from a seed and namespace."))
     // [rand::roll! rng sides] -> Int
     //   Mutates the `rng` in place, advancing it to the next seed,
     //   and returns the roll (in `1..=sides`). The Cell is both the RNG state
@@ -52,7 +52,7 @@ pub fn library() -> Library {
         Signature::Int,
       ),
       roll,
-    ))
+    ).with_documentation(&["rng", "sides"], None, "Advance the RNG and roll a one-based die. The number of sides must be positive."))
     // [rand::choice! rng list] -> element
     //   Advances `rng` and returns an item selected from `list`.
     //   Choosing from an empty list is an error and does not advance the RNG.
@@ -70,7 +70,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       choice,
-    ))
+    ).with_documentation(&["rng", "items"], None, "Advance the RNG and choose one list item. An empty list is an error and does not advance the RNG."))
 }
 
 fn choice<'gc, 'call>(

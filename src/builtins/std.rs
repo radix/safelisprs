@@ -20,7 +20,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       add,
-    ))
+    ).with_documentation(&["a", "b"], None, "Numeric addition. Infix `(a + b)`. Use concat to join strings."))
     .with_builtin(Builtin::binary(
       "std",
       "-",
@@ -31,7 +31,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       subtract,
-    ))
+    ).with_documentation(&["a", "b"], None, "Numeric subtraction. Infix `(a - b)`."))
     .with_builtin(Builtin::binary(
       "std",
       "*",
@@ -42,7 +42,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       multiply,
-    ))
+    ).with_documentation(&["a", "b"], None, "Numeric multiplication. Infix `(a * b)`."))
     .with_builtin(Builtin::binary(
       "std",
       "/",
@@ -53,7 +53,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       divide,
-    ))
+    ).with_documentation(&["a", "b"], None, "Numeric division. Infix `(a / b)`."))
     .with_builtin(Builtin::binary(
       "std",
       "==",
@@ -64,7 +64,7 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       equal,
-    ))
+    ).with_documentation(&["a", "b"], None, "Equality. Infix `(a == b)`."))
     .with_builtin(Builtin::binary(
       "std",
       "!=",
@@ -75,13 +75,13 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       not_equal,
-    ))
+    ).with_documentation(&["a", "b"], None, "Inequality. Infix `(a != b)`."))
     .with_builtin(Builtin::unary(
       "std",
       "not",
       sig(&[], vec![Signature::Bool], None, Signature::Bool),
       not,
-    ))
+    ).with_documentation(&["value"], None, "Boolean negation."))
     .with_builtin(Builtin::binary(
       "std",
       "<",
@@ -92,7 +92,7 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       less_than,
-    ))
+    ).with_documentation(&["a", "b"], None, "Less-than comparison. Infix `(a < b)`."))
     .with_builtin(Builtin::binary(
       "std",
       ">",
@@ -103,7 +103,7 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       greater_than,
-    ))
+    ).with_documentation(&["a", "b"], None, "Greater-than comparison. Infix `(a > b)`."))
     .with_builtin(Builtin::binary(
       "std",
       "<=",
@@ -114,7 +114,7 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       less_or_equal,
-    ))
+    ).with_documentation(&["a", "b"], None, "Less-than or equal comparison."))
     .with_builtin(Builtin::binary(
       "std",
       ">=",
@@ -125,7 +125,7 @@ pub fn library() -> Library {
         Signature::Bool,
       ),
       greater_or_equal,
-    ))
+    ).with_documentation(&["a", "b"], None, "Greater-than or equal comparison."))
     .with_builtin(Builtin::contextual(
       "std",
       "concat",
@@ -137,7 +137,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       concat,
-    ))
+    ).with_documentation(&["a", "b"], None, "Concatenate two strings or two lists of the same type."))
     .with_builtin(Builtin::contextual(
       "std",
       "list",
@@ -149,7 +149,7 @@ pub fn library() -> Library {
         Signature::list(Signature::var("A")),
       ),
       list,
-    ))
+    ).with_documentation(&[], Some("values"), "Create a list of zero or more values of the same type."))
     .with_builtin(Builtin::contextual_value(
       "std",
       "cell",
@@ -161,7 +161,7 @@ pub fn library() -> Library {
         Signature::cell(Signature::var("A")),
       ),
       cell,
-    ))
+    ).with_documentation(&["value"], None, "Create a mutable cell holding a value."))
     .with_builtin(Builtin::contextual_value(
       "std",
       "get",
@@ -173,7 +173,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       get,
-    ))
+    ).with_documentation(&["cell"], None, "Read the current value of a cell."))
     .with_builtin(Builtin::contextual_value(
       "std",
       "set!",
@@ -185,7 +185,7 @@ pub fn library() -> Library {
         Signature::Void,
       ),
       set,
-    ))
+    ).with_documentation(&["cell", "value"], None, "Replace the value in a mutable cell."))
     .with_builtin(Builtin::unary(
       "std",
       "len",
@@ -196,7 +196,7 @@ pub fn library() -> Library {
         Signature::Int,
       ),
       len,
-    ))
+    ).with_documentation(&["items"], None, "Return the number of items in a list."))
     .with_builtin(Builtin::contextual_value(
       "std",
       "idx",
@@ -208,7 +208,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       idx,
-    ))
+    ).with_documentation(&["items", "index"], None, "Return the item at a zero-based index. A negative index counts from the end. An out-of-range index is an error."))
     .with_builtin(Builtin::contextual_value(
       "std",
       "remove-idx",
@@ -223,7 +223,7 @@ pub fn library() -> Library {
         ]),
       ),
       remove_idx,
-    ))
+    ).with_documentation(&["items", "index"], None, "Return a tuple of the removed item and the shortened list. A negative index counts from the end. An out-of-range index is an error."))
     .with_builtin(Builtin::contextual(
       "std",
       "push",
@@ -235,7 +235,7 @@ pub fn library() -> Library {
         Signature::list(Signature::var("A")),
       ),
       push,
-    ))
+    ).with_documentation(&["items", "value"], None, "Return a new list with the value appended."))
     // [std::range start stop] -> List<Int>
     //   Like Python's `list(range(start, stop))`: half-open, `[start, stop)`.
     //   `start >= stop` yields the empty list.
@@ -250,7 +250,7 @@ pub fn library() -> Library {
         Signature::list(Signature::Int),
       ),
       range,
-    ))
+    ).with_documentation(&["start", "stop"], None, "Create a list of integers from start (inclusive) to stop (exclusive). Empty if start is not less than stop."))
     // [std::map list fn] -> List
     //   Applies `fn` (a callable value: FunctionRef or Partial) to each element
     //   of `list` and collects the results into a new list. Implemented as a
@@ -271,7 +271,7 @@ pub fn library() -> Library {
       ),
       |ctx, args| iteration_start(ctx, ListOperation::Map.name(), args),
       |ctx, result| iteration_resume(ctx, ListOperation::Map, result),
-    ))
+    ).with_documentation(&["items", "function"], None, "Apply a callable to each list item and collect the results in order."))
     // [std::filter list pred] -> List
     //   Calls `pred` (a callable value: FunctionRef or Partial) with each
     //   element of `list` and collects the elements for which it returned
@@ -293,7 +293,7 @@ pub fn library() -> Library {
       ),
       |ctx, args| iteration_start(ctx, ListOperation::Filter.name(), args),
       |ctx, result| iteration_resume(ctx, ListOperation::Filter, result),
-    ))
+    ).with_documentation(&["items", "predicate"], None, "Keep list items for which the predicate returns true, preserving order."))
     .with_builtin(Builtin::contextual(
       "std",
       "slice",
@@ -305,7 +305,7 @@ pub fn library() -> Library {
         Signature::var("A"),
       ),
       slice,
-    ))
+    ).with_documentation(&["value", "start", "stop"], None, "Return a string or list slice with an inclusive start and exclusive stop. Negative indices count from the end; indices are clamped. String indices count Unicode characters."))
 }
 
 /// Set up the durable stack state shared by the list-walking builtins
