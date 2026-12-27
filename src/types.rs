@@ -124,6 +124,82 @@ pub enum Signature {
   Option(Box<Signature>),
 }
 
+impl fmt::Display for Signature {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Int => f.write_str("Int"),
+      Self::Float => f.write_str("Float"),
+      Self::String => f.write_str("String"),
+      Self::Bool => f.write_str("Bool"),
+      Self::Void => f.write_str("Void"),
+      Self::Cell(item) => write!(f, "[Cell {item}]"),
+      Self::List(item) => write!(f, "[List {item}]"),
+      Self::Option(item) => write!(f, "[Option {item}]"),
+      Self::Tuple(items) => {
+        f.write_str("[Tuple")?;
+        for item in items {
+          write!(f, " {item}")?;
+        }
+        f.write_str("]")
+      }
+      Self::Fn { params, ret } => display_callable(f, params, None, ret),
+      Self::VariadicFn { params, rest, ret } => display_callable(f, params, Some(rest), ret),
+      Self::Named(name) => write!(f, "{name}"),
+      Self::Var(name) => f.write_str(name),
+    }
+  }
+}
+
+/// Formats a function signature as a Safelisp callable type followed by any
+/// generic trait bounds. Bounds are the same notation used in function headers.
+impl fmt::Display for FunctionSignature {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    display_callable(f, &self.params, self.rest.as_ref(), &self.ret)?;
+    let mut bounds = self
+      .type_vars
+      .iter()
+      .filter(|(_, traits)| !traits.is_empty())
+      .peekable();
+    if bounds.peek().is_some() {
+      f.write_str(" where [")?;
+      for (i, (name, traits)) in bounds.enumerate() {
+        if i != 0 {
+          f.write_str(" ")?;
+        }
+        write!(f, "[{name}")?;
+        for trait_ in traits {
+          write!(f, " {trait_:?}")?;
+        }
+        f.write_str("]")?;
+      }
+      f.write_str("]")?;
+    }
+    Ok(())
+  }
+}
+
+fn display_callable(
+  f: &mut fmt::Formatter<'_>,
+  params: &[Signature],
+  rest: Option<&Signature>,
+  ret: &Signature,
+) -> fmt::Result {
+  f.write_str("[Fn [")?;
+  for (i, ty) in params.iter().enumerate() {
+    if i != 0 {
+      f.write_str(" ")?;
+    }
+    write!(f, "{ty}")?;
+  }
+  if let Some(rest) = rest {
+    if !params.is_empty() {
+      f.write_str(" ")?;
+    }
+    write!(f, "...{rest}")?;
+  }
+  write!(f, "] -> {ret}]")
+}
+
 impl Signature {
   /// Construct a type variable with the given name.
   pub fn var(name: impl Into<String>) -> Self {
