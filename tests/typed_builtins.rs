@@ -247,3 +247,29 @@ fn raw_documentation_can_name_rest_parameters() {
   assert!(doc.parameter_names.is_empty());
   assert_eq!(doc.rest_parameter_name, Some("values"));
 }
+
+/// A short summary.
+///
+/// A second paragraph with an example:
+///
+/// ```text
+/// fn example [] -> Int
+///   1
+/// ```
+///
+///     Indented text.
+#[doc = concat!("A generated ", "doc line.")]
+#[safelisp::builtin("host", "documented-formatting")]
+fn documented_formatting() -> Result<i64, HostError> {
+  Ok(1)
+}
+
+#[test]
+fn builtin_documentation_preserves_paragraphs_and_indentation() {
+  let builtin = documented_formatting_builtin();
+  let doc = builtin.spec().documentation.as_ref().unwrap();
+  assert_eq!(
+    doc.description,
+    "A short summary.\n\nA second paragraph with an example:\n\n```text\nfn example [] -> Int\n  1\n```\n\n    Indented text.\nA generated doc line."
+  );
+}
