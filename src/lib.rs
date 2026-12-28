@@ -24,8 +24,9 @@ mod typecheck;
 mod types;
 
 pub use builtins::{
-  sig, Builtin, BuiltinDocumentation, BuiltinSpec, CustomFieldSpec, CustomTypeKind, CustomTypeSpec,
-  CustomVariantSpec, HostError, IntoBuiltin, Library, Restartable, Trait,
+  sig, Builtin, BuiltinDocumentation, BuiltinDocumentationError, BuiltinSpec, CustomFieldSpec,
+  CustomTypeKind, CustomTypeSpec, CustomVariantSpec, HostError, IntoBuiltin, IntoDocumentedBuiltin,
+  Library, Restartable, Trait,
 };
 pub use compiler::{
   compile_executable_from_source, compile_executable_from_source_with_options, CompileOptions,

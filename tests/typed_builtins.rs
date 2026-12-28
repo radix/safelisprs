@@ -242,7 +242,8 @@ fn raw_documentation_can_name_rest_parameters() {
     safelisp::sig(&[], vec![], Some(Signature::Int), Signature::Int),
     |args| Ok(safelisp::Value::Int(args.len() as i64)),
   )
-  .with_documentation(&[], Some("values"), "Count values.");
+  .with_documentation(&[], Some("values"), "Count values.")
+  .unwrap();
   let doc = builtin.spec().documentation.as_ref().unwrap();
   assert!(doc.parameter_names.is_empty());
   assert_eq!(doc.rest_parameter_name, Some("values"));

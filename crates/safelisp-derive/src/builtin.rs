@@ -102,9 +102,9 @@ pub(super) fn expand(attributes: TokenStream, item: TokenStream) -> syn::Result<
     #function
     /// Construct the registered builtin with its inferred signature and documentation.
     #visibility fn #registration() -> ::safelisp::Builtin {
-      ::safelisp::IntoBuiltin::into_documented_builtin(
+      ::safelisp::IntoDocumentedBuiltin::into_documented_builtin(
         (#module, #name, #wrapped),
-        &[#(#parameters),*],
+        [#(#parameters),*],
         #description,
       )
     }

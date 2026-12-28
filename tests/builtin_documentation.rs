@@ -1,4 +1,7 @@
-use safelisp::{compile_executable_from_source, sig, Library, Signature, Trait};
+use safelisp::{
+  compile_executable_from_source, sig, Builtin, BuiltinDocumentationError, Library, Signature,
+  Trait,
+};
 
 #[test]
 fn callable_types_display_in_parseable_safelisp_syntax() {
@@ -45,4 +48,43 @@ fn default_library_documents_every_registered_builtin() {
       spec.signature.rest.is_some()
     );
   }
+}
+
+#[test]
+fn raw_documentation_errors_are_reported_without_panicking() {
+  let fixed = Builtin::unary(
+    "host",
+    "identity",
+    sig(&[], vec![Signature::Int], None, Signature::Int),
+    |arg| Ok(arg),
+  );
+  assert_eq!(
+    fixed
+      .clone()
+      .with_documentation(&[], None, "Identity.")
+      .err(),
+    Some(BuiltinDocumentationError::ParameterCount {
+      expected: 1,
+      actual: 0
+    }),
+  );
+  assert_eq!(
+    fixed
+      .with_documentation(&["value"], Some("rest"), "Identity.")
+      .err(),
+    Some(BuiltinDocumentationError::UnexpectedRestParameter),
+  );
+
+  let variadic = Builtin::variadic(
+    "host",
+    "count",
+    sig(&[], vec![], Some(Signature::Int), Signature::Int),
+    |args| Ok(safelisp::Value::Int(args.len() as i64)),
+  );
+  assert_eq!(
+    variadic
+      .with_documentation(&[], None, "Count values.")
+      .err(),
+    Some(BuiltinDocumentationError::MissingRestParameter),
+  );
 }
