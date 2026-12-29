@@ -308,7 +308,12 @@ fn variant_pattern(v: &syn::Variant, bindings: &[Ident]) -> TokenStream {
   }
 }
 
-fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<TokenStream> {
+fn expand_struct(
+  module: &str,
+  name: &Ident,
+  fields: &Fields,
+  description: &TokenStream,
+) -> syn::Result<TokenStream> {
   let collected = collect_fields(fields)?;
   let bindings = field_bindings(collected.len());
   let sig = signature_impl(module, name);
@@ -352,7 +357,7 @@ fn expand_struct(module: &str, name: &Ident, fields: &Fields) -> syn::Result<Tok
     }
     impl ::safelisp::SafelispType for #name {
       fn type_spec() -> ::safelisp::CustomTypeSpec {
-        ::safelisp::CustomTypeSpec::struct_(#module, stringify!(#name), #spec)
+        ::safelisp::CustomTypeSpec::struct_(#module, stringify!(#name), #spec).with_documentation(#description)
       }
     }
   })
@@ -362,6 +367,7 @@ fn expand_enum(
   module: &str,
   name: &Ident,
   variants: &syn::punctuated::Punctuated<syn::Variant, syn::token::Comma>,
+  description: &TokenStream,
 ) -> syn::Result<TokenStream> {
   let sig = signature_impl(module, name);
 
@@ -441,7 +447,7 @@ fn expand_enum(
     }
     impl ::safelisp::SafelispType for #name {
       fn type_spec() -> ::safelisp::CustomTypeSpec {
-        ::safelisp::CustomTypeSpec::enum_(#module, stringify!(#name), vec![#(#spec_variants),*])
+        ::safelisp::CustomTypeSpec::enum_(#module, stringify!(#name), vec![#(#spec_variants),*]).with_documentation(#description)
       }
     }
   })
@@ -456,12 +462,78 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
   }
   let module = module_attr(input)?;
   let name = &input.ident;
+  let description = doc_description(&input.attrs)?;
   match &input.data {
-    Data::Struct(s) => expand_struct(&module, name, &s.fields),
-    Data::Enum(e) => expand_enum(&module, name, &e.variants),
+    Data::Struct(s) => expand_struct(&module, name, &s.fields, &description),
+    Data::Enum(e) => expand_enum(&module, name, &e.variants, &description),
     Data::Union(u) => Err(syn::Error::new_spanned(
       u.union_token,
       "SafelispValue cannot be derived for unions",
     )),
   }
+}
+
+/// Preserve Rust documentation paragraphs, indentation and expanded doc expressions.
+fn doc_description(attrs: &[Attribute]) -> syn::Result<TokenStream> {
+  let mut description = Vec::new();
+  for attr in attrs {
+    let Meta::NameValue(meta) = &attr.meta else {
+      continue;
+    };
+    if !meta.path.is_ident("doc") {
+      continue;
+    }
+    if !description.is_empty() {
+      description.push(quote!("\n"));
+    }
+    match &meta.value {
+      Expr::Lit(expr) => {
+        let Lit::Str(text) = &expr.lit else {
+          return Err(syn::Error::new_spanned(
+            &meta.value,
+            "documentation must be a string",
+          ));
+        };
+        // Rust desugars each `///` line to a doc attribute. Remove its
+        // conventional leading space, not the indentation or line breaks.
+        let value = text.value();
+        let value = value.strip_prefix(' ').unwrap_or(&value);
+        description.push(quote!(#value));
+      }
+      // Let the compiler expand expressions such as include_str!() and
+      // concat!() to string literals, just as it does for Rust's own docs.
+      expression => description.push(quote!(#expression)),
+    }
+  }
+  Ok(quote!(::core::concat!(#(#description),*)))
+}
+
+mod builtin;
+
+/// Document and register a typed host function using its Rust doc comments.
+///
+/// The original function remains callable from Rust. A sibling function named
+/// `<handler>_builtin()` uses the usual typed registration to infer
+/// its signature, omitting host context and captures from parameter names.
+/// Use `restartable` as the third argument to preserve restartable semantics.
+///
+/// ```
+/// use safelisp::{builtin, HostError, Library};
+/// /// Double an integer.
+/// #[builtin("host", "double")]
+/// fn double(n: i64) -> Result<i64, HostError> {
+///   Ok(n * 2)
+/// }
+/// let library = Library::new().with_builtin(double_builtin());
+/// let doc = library.builtins().next().unwrap().spec().documentation.as_ref().unwrap();
+/// assert_eq!(doc.parameter_names, ["n"]);
+/// ```
+#[proc_macro_attribute]
+pub fn builtin(
+  attributes: proc_macro::TokenStream,
+  item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+  builtin::expand(attributes.into(), item.into())
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
 }

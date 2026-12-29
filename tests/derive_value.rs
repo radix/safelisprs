@@ -5,6 +5,8 @@ use safelisp::{
 };
 
 /// A struct with named fields.
+///
+///     An indented example.
 #[derive(Debug, PartialEq, SafelispValue)]
 #[safelisp(module = "arp")]
 struct Point {
@@ -256,5 +258,29 @@ fn from_value_within_depth_budget_succeeds() {
   assert_eq!(
     run("[fn main [] ->Int [host::depth-check 5 10]]"),
     Ok(SLValue::Int(1))
+  );
+}
+
+#[test]
+fn type_documentation_is_available_from_library() {
+  let lib = library();
+  let point = lib.types().find(|ty| ty.name == "Point").unwrap();
+  assert_eq!(
+    point.documentation,
+    Some("A struct with named fields.\n\n    An indented example.")
+  );
+  let dice = lib.types().find(|ty| ty.name == "Dice").unwrap();
+  assert_eq!(
+    dice.documentation,
+    Some("The motivating example: a recursive enum with named, tuple, and unit\nvariants.")
+  );
+  assert!(safelisp::CustomTypeSpec::enum_("example", "Opaque", vec![])
+    .documentation
+    .is_none());
+  assert_eq!(
+    safelisp::CustomTypeSpec::enum_("example", "Opaque", vec![])
+      .with_documentation("A hidden value.")
+      .documentation,
+    Some("A hidden value.")
   );
 }

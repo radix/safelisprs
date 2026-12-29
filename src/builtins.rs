@@ -6,7 +6,7 @@ use crate::interpreter::{HostCtx, HostPoll, SLVal, Value};
 use crate::types::{intrinsic_type_definitions, FunctionSignature, Signature};
 
 mod function;
-pub use function::{IntoBuiltin, Restartable};
+pub use function::{IntoBuiltin, IntoDocumentedBuiltin, Restartable};
 
 /// Deterministic random-number builtins and value construction.
 pub mod rand;
@@ -34,6 +34,50 @@ pub enum Trait {
   Slice,
 }
 
+/// Optional human-readable metadata for a builtin's script-visible signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDocumentation {
+  /// Names of fixed script-visible parameters, in signature order.
+  pub parameter_names: Vec<&'static str>,
+  /// Name of the rest parameter, if the signature is variadic.
+  pub rest_parameter_name: Option<&'static str>,
+  /// Documentation for callers of the builtin.
+  pub description: &'static str,
+}
+
+/// The documentation supplied for a raw builtin does not match its signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuiltinDocumentationError {
+  /// The number of names does not match the number of fixed parameters.
+  ParameterCount {
+    /// Number of fixed parameters declared by the signature.
+    expected: usize,
+    /// Number of parameter names supplied.
+    actual: usize,
+  },
+  /// The signature declares a rest parameter but no name was supplied.
+  MissingRestParameter,
+  /// A rest parameter name was supplied for a fixed-arity signature.
+  UnexpectedRestParameter,
+}
+
+impl ::std::fmt::Display for BuiltinDocumentationError {
+  fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+    match self {
+      Self::ParameterCount { expected, actual } => {
+        write!(
+          f,
+          "expected {expected} builtin parameter names, got {actual}"
+        )
+      }
+      Self::MissingRestParameter => f.write_str("missing builtin rest parameter name"),
+      Self::UnexpectedRestParameter => f.write_str("unexpected builtin rest parameter name"),
+    }
+  }
+}
+
+impl ::std::error::Error for BuiltinDocumentationError {}
+
 /// A compile-time description of a builtin: which module/name it lives in and
 /// how many arguments it takes. `num_params` is `None` for variadic builtins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +90,8 @@ pub struct BuiltinSpec {
   pub num_params: Option<u16>,
   /// Compile-time type signature for the builtin.
   pub signature: FunctionSignature,
+  /// Optional documentation, not used for compilation or execution.
+  pub documentation: Option<BuiltinDocumentation>,
 }
 
 /// A field declared by a library-owned type constructor.
@@ -90,6 +136,8 @@ pub struct CustomTypeSpec {
   pub name: &'static str,
   /// Whether the type is a struct or enum and its constructors.
   pub kind: CustomTypeKind,
+  /// Description of the type for library consumers.
+  pub documentation: Option<&'static str>,
 }
 
 impl CustomTypeSpec {
@@ -102,6 +150,7 @@ impl CustomTypeSpec {
     Self {
       module,
       name,
+      documentation: None,
       kind: CustomTypeKind::Struct {
         fields: custom_fields(fields),
       },
@@ -117,6 +166,7 @@ impl CustomTypeSpec {
     Self {
       module,
       name,
+      documentation: None,
       kind: CustomTypeKind::Enum {
         variants: variants
           .into_iter()
@@ -127,6 +177,11 @@ impl CustomTypeSpec {
           .collect(),
       },
     }
+  }
+  /// Attach a description to a type declaration for reference documentation.
+  pub fn with_documentation(mut self, description: &'static str) -> Self {
+    self.documentation = (!description.trim().is_empty()).then_some(description);
+    self
   }
 }
 
@@ -252,6 +307,59 @@ impl Builtin {
     &self.spec
   }
 
+  /// Attach explicit metadata to a builtin, including raw contextual handlers.
+  ///
+  /// Returns an error if the names do not match the declared signature.
+  pub fn with_documentation(
+    mut self,
+    parameter_names: &[&'static str],
+    rest_parameter_name: Option<&'static str>,
+    description: &'static str,
+  ) -> Result<Self, BuiltinDocumentationError> {
+    self.set_documentation(parameter_names, rest_parameter_name, description)?;
+    Ok(self)
+  }
+
+  fn set_documentation(
+    &mut self,
+    parameter_names: &[&'static str],
+    rest_parameter_name: Option<&'static str>,
+    description: &'static str,
+  ) -> Result<(), BuiltinDocumentationError> {
+    let expected = self.spec.signature.params.len();
+    let actual = parameter_names.len();
+    if expected != actual {
+      return Err(BuiltinDocumentationError::ParameterCount { expected, actual });
+    }
+    match (
+      self.spec.signature.rest.is_some(),
+      rest_parameter_name.is_some(),
+    ) {
+      (true, false) => return Err(BuiltinDocumentationError::MissingRestParameter),
+      (false, true) => return Err(BuiltinDocumentationError::UnexpectedRestParameter),
+      _ => {}
+    }
+    self.spec.documentation = Some(BuiltinDocumentation {
+      parameter_names: parameter_names.to_vec(),
+      rest_parameter_name,
+      description,
+    });
+    Ok(())
+  }
+
+  // Documentation is optional and does not affect execution, so the bundled
+  // library remains usable even if a documentation declaration is accidentally
+  // invalid. The default-library documentation test detects missing metadata.
+  fn with_library_documentation(
+    mut self,
+    parameter_names: &[&'static str],
+    rest_parameter_name: Option<&'static str>,
+    description: &'static str,
+  ) -> Self {
+    let _ = self.set_documentation(parameter_names, rest_parameter_name, description);
+    self
+  }
+
   /// Invoke this builtin's handler and push the returned shared value handle.
   pub(crate) fn call<'gc, 'call>(
     &self,
@@ -347,6 +455,7 @@ impl Builtin {
         name: name.into(),
         num_params,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(func)),
     }
@@ -403,6 +512,7 @@ impl Builtin {
         name: name.into(),
         num_params,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Resumable {
         start: Arc::new(start),
@@ -424,6 +534,7 @@ impl Builtin {
         name: name.into(),
         num_params: Some(1),
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args[0]).map_err(HostError::into_runtime)
@@ -444,6 +555,7 @@ impl Builtin {
         name: name.into(),
         num_params: Some(2),
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args[0], args[1]).map_err(HostError::into_runtime)
@@ -467,6 +579,7 @@ impl Builtin {
         name: name.into(),
         num_params: None,
         signature,
+        documentation: None,
       },
       func: BuiltinImpl::Sync(Arc::new(move |_ctx, args| {
         func(args).map_err(HostError::into_runtime)
