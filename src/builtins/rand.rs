@@ -17,7 +17,7 @@ pub fn library() -> Library {
       "rand",
       "Rng",
       vec![("state", Signature::cell(Signature::Int))],
-    ))
+    ).with_documentation("A deterministic, mutable random number generator. Create one with rand::rng; each rand::roll! advances its state."))
     // [rand::rng seed "name"] -> Rng
     //   Deterministically derives a new 64-bit seed from `seed` (Int) and
     //   `name` (String) using BLAKE3, and wraps it in a Cell so that

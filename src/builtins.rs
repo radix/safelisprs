@@ -136,6 +136,8 @@ pub struct CustomTypeSpec {
   pub name: &'static str,
   /// Whether the type is a struct or enum and its constructors.
   pub kind: CustomTypeKind,
+  /// Description of the type for library consumers.
+  pub documentation: Option<&'static str>,
 }
 
 impl CustomTypeSpec {
@@ -148,6 +150,7 @@ impl CustomTypeSpec {
     Self {
       module,
       name,
+      documentation: None,
       kind: CustomTypeKind::Struct {
         fields: custom_fields(fields),
       },
@@ -163,6 +166,7 @@ impl CustomTypeSpec {
     Self {
       module,
       name,
+      documentation: None,
       kind: CustomTypeKind::Enum {
         variants: variants
           .into_iter()
@@ -173,6 +177,11 @@ impl CustomTypeSpec {
           .collect(),
       },
     }
+  }
+  /// Attach a description to a type declaration for reference documentation.
+  pub fn with_documentation(mut self, description: &'static str) -> Self {
+    self.documentation = (!description.trim().is_empty()).then_some(description);
+    self
   }
 }
 
